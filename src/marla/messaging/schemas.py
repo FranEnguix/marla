@@ -19,8 +19,9 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from marla.config.models import (
-    DEFAULT_PREMATURE_FINISH_REWARD_PER_REMAINING_TARGET,
-    DEFAULT_SUCCESSFUL_FINISH_REWARD_PER_TARGET,
+    DEFAULT_PREMATURE_FINISH_BASE_REWARD,
+    DEFAULT_PREMATURE_FINISH_MISSING_FRACTION_COEFFICIENT,
+    DEFAULT_SUCCESSFUL_FINISH_REWARD,
     ObjectiveConfig,
 )
 
@@ -94,8 +95,9 @@ class FinishRewardSpec(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    successful_finish_reward_per_target: float = DEFAULT_SUCCESSFUL_FINISH_REWARD_PER_TARGET
-    premature_finish_reward_per_remaining_target: float = DEFAULT_PREMATURE_FINISH_REWARD_PER_REMAINING_TARGET
+    successful_finish_reward: float = DEFAULT_SUCCESSFUL_FINISH_REWARD
+    premature_finish_base_reward: float = DEFAULT_PREMATURE_FINISH_BASE_REWARD
+    premature_finish_missing_fraction_coefficient: float = DEFAULT_PREMATURE_FINISH_MISSING_FRACTION_COEFFICIENT
 
 
 class AdvisoryObjective(BaseModel):
@@ -112,8 +114,9 @@ class AdvisoryObjective(BaseModel):
             type=objective.type,
             description=objective.description,
             finish_reward=FinishRewardSpec(
-                successful_finish_reward_per_target=objective.successful_finish_reward_per_target,
-                premature_finish_reward_per_remaining_target=objective.premature_finish_reward_per_remaining_target,
+                successful_finish_reward=objective.successful_finish_reward,
+                premature_finish_base_reward=objective.premature_finish_base_reward,
+                premature_finish_missing_fraction_coefficient=objective.premature_finish_missing_fraction_coefficient,
             ),
         )
 

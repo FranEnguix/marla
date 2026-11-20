@@ -9,12 +9,12 @@ SMALL_SCENARIO = str((REPO_ROOT / "tests/data/scenarios/sm_entry_dmz_one_target.
 UNI_SCENARIO = str((REPO_ROOT / "NASimEmu/scenarios/uni.v2.yaml").resolve())
 
 
-def make_adapter(scenario=SMALL_SCENARIO, max_episode_steps=20, premature_finish_reward_per_remaining_target=-1.0):
-    return NasimEmuAdapter(
-        scenario=scenario,
-        max_episode_steps=max_episode_steps,
-        premature_finish_reward_per_remaining_target=premature_finish_reward_per_remaining_target,
-    )
+def make_adapter(scenario=SMALL_SCENARIO, max_episode_steps=20, **finish_reward):
+    return NasimEmuAdapter(scenario=scenario, max_episode_steps=max_episode_steps, **finish_reward)
+
+
+# Scaled premature-FINISH parameters (base -20, coefficient -30) that make any mix-up visible.
+SCALED_PREMATURE = dict(premature_finish_base_reward=-20.0, premature_finish_missing_fraction_coefficient=-30.0)
 
 
 def test_reset_returns_at_least_one_host_and_finish_is_always_legal():
@@ -100,7 +100,7 @@ def test_finish_reward_matches_objective_satisfaction():
     result = adapter.step(finish)
 
     assert result.info["objective_satisfied"] is False
-    assert result.nasimemu_reward == -2.0  # -1 per remaining target, both of uni.v2 seed 7's targets remain
+    assert result.nasimemu_reward == -5.0  # -2 - 3 * (2/2): both of uni.v2 seed 7's targets remain
 
 
 def test_objective_satisfied_is_boolean():
@@ -216,10 +216,8 @@ def test_sensitive_target_status_user_access_still_counts_as_remaining():
     assert remaining == 2  # USER-only access does not reduce "remaining"
 
 
-def test_finish_reward_pure_per_remaining_target_penalty_one_remaining():
-    adapter = make_adapter(
-        scenario=UNI_SCENARIO, premature_finish_reward_per_remaining_target=-20.0
-    )
+def test_finish_reward_premature_penalty_one_of_two_remaining():
+    adapter = make_adapter(scenario=UNI_SCENARIO, **SCALED_PREMATURE)
     state = adapter.reset(seed=7)
     addresses = adapter._env.env.network.sensitive_addresses
     adapter._env.env.current_state.get_host(addresses[0]).access = AccessLevel.ROOT  # 1 of 2 done
@@ -230,27 +228,25 @@ def test_finish_reward_pure_per_remaining_target_penalty_one_remaining():
     assert result.info["objective_satisfied"] is False
     assert result.info["sensitive_targets_total"] == 2
     assert result.info["sensitive_targets_remaining"] == 1
-    assert result.nasimemu_reward == -20.0
+    assert result.nasimemu_reward == -35.0  # -20 - 30 * (1/2)
 
 
-def test_finish_reward_pure_per_remaining_target_penalty_two_remaining():
-    adapter = make_adapter(
-        scenario=UNI_SCENARIO, premature_finish_reward_per_remaining_target=-20.0
-    )
+def test_finish_reward_premature_penalty_two_of_two_remaining():
+    adapter = make_adapter(scenario=UNI_SCENARIO, **SCALED_PREMATURE)
     state = adapter.reset(seed=7)  # both sensitive targets still remaining
 
     finish = next(a for a in adapter.legal_actions(state) if a.is_finish)
     result = adapter.step(finish)
 
     assert result.info["sensitive_targets_remaining"] == 2
-    assert result.nasimemu_reward == -40.0
+    assert result.nasimemu_reward == -50.0  # -20 - 30 * (2/2)
 
 
-def test_ordinary_non_finish_action_reward_unaffected_by_per_target_coefficient():
-    """The per-target coefficient must only ever apply on a premature
-    FINISH -- never as a per-step tax on ordinary actions."""
+def test_ordinary_non_finish_action_reward_unaffected_by_finish_reward_parameters():
+    """The FINISH-reward parameters must only ever apply on FINISH --
+    never as a per-step tax on ordinary actions."""
     adapter_plain = make_adapter(scenario=UNI_SCENARIO)
-    adapter_penalized = make_adapter(scenario=UNI_SCENARIO, premature_finish_reward_per_remaining_target=-20.0)
+    adapter_penalized = make_adapter(scenario=UNI_SCENARIO, successful_finish_reward=50.0, **SCALED_PREMATURE)
 
     state_plain = adapter_plain.reset(seed=7)
     state_penalized = adapter_penalized.reset(seed=7)

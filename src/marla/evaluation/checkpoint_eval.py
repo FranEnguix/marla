@@ -191,8 +191,9 @@ async def evaluate_checkpoint(
     adapter = NasimEmuAdapter(
         scenario=target_scenario,
         max_episode_steps=config.environment.max_episode_steps,
-        successful_finish_reward_per_target=config.objective.successful_finish_reward_per_target,
-        premature_finish_reward_per_remaining_target=config.objective.premature_finish_reward_per_remaining_target,
+        successful_finish_reward=config.objective.successful_finish_reward,
+        premature_finish_base_reward=config.objective.premature_finish_base_reward,
+        premature_finish_missing_fraction_coefficient=config.objective.premature_finish_missing_fraction_coefficient,
     )
 
     consult_fn: ConsultFn | None = None

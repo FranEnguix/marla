@@ -126,11 +126,17 @@ def check_finish_reward_resumable(saved: dict | None, expected: dict, path: str 
     the current policy architecture and is already rejected by the representation-version check.)
     """
     if saved != expected:
+        same_formula = isinstance(saved, dict) and saved.get("version") == expected.get("version")
+        remedy = (
+            "Set the objective's FINISH-reward fields to the checkpoint's values to resume, or start a new run."
+            if same_formula
+            else "The checkpoint uses an earlier FINISH-reward formula that this MARLA no longer implements; "
+            "start a new run."
+        )
         raise FinishRewardMismatchError(
             f"Checkpoint {path} was trained with FINISH-reward semantics {saved}, but the resuming config "
             f"specifies {expected}. Resuming would continue one run under a different reward objective, so it "
-            "is refused. Set the objective's FINISH-reward fields to the checkpoint's values to resume, or start "
-            "a new run. (Evaluation loads are unaffected.)"
+            f"is refused. {remedy} (Evaluation loads are unaffected.)"
         )
 
 

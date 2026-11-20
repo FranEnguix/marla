@@ -75,8 +75,8 @@ def test_cache_key_separates_objectives_but_is_unchanged_without_one():
                 prompt_version="p", knowledge_version="k")
     default = AdvisoryObjective.from_config(ObjectiveConfig(type="capture_target", description="d"))
     legacy = AdvisoryObjective.from_config(ObjectiveConfig(type="capture_target", description="d",
-                                                           successful_finish_reward_per_target=50.0,
-                                                           premature_finish_reward_per_remaining_target=-100.0))
+                                                           successful_finish_reward=50.0,
+                                                           premature_finish_base_reward=-100.0))
     key_default = compute_cache_key(objective=default.model_dump(mode="json"), **base)
     key_legacy = compute_cache_key(objective=legacy.model_dump(mode="json"), **base)
     assert key_default != key_legacy  # different FINISH rewards never share cached responses

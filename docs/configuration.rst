@@ -182,42 +182,79 @@ objective
   goal (all sensitive/value hosts compromised).
 - ``description`` (str, required): free-text objective description, sent
   to the Plan Maker verbatim as context.
+
 FINISH reward (applied only on the transition where the agent explicitly
 selects FINISH; rooting the last target with any other action earns only
 NASimEmu's own reward for that action, and every non-FINISH action keeps
-NASimEmu's original reward). With :math:`N` sensitive targets in the
+NASimEmu's original reward). With :math:`N \ge 1` sensitive targets in the
 episode's scenario instance and :math:`M` of them still lacking ROOT access
-(USER access does not count; non-sensitive hosts never count):
+when FINISH is selected:
 
 .. math::
 
    R_{\text{FINISH}} =
    \begin{cases}
-   +c_{\text{success}} \cdot N, & M = 0 \text{ (successful FINISH)}\\
-   c_{\text{premature}} \cdot M, & M > 0 \text{ (premature FINISH)}
+   r_{\text{success}}, & M = 0 \text{ (successful FINISH)}\\
+   b + c \cdot \dfrac{M}{N}, & M > 0 \text{ (premature FINISH)}
    \end{cases}
+   \qquad\text{defaults: } r_{\text{success}} = +5,\; b = -2,\; c = -3
 
-- ``successful_finish_reward_per_target`` (float >= 0, default ``1.0``):
-  :math:`c_{\text{success}}`.
-- ``premature_finish_reward_per_remaining_target`` (float <= 0, default
-  ``-1.0``): :math:`c_{\text{premature}}`.
+- ``successful_finish_reward`` (float >= 0, default ``5.0``):
+  :math:`r_{\text{success}}`.
+- ``premature_finish_base_reward`` (float <= 0, default ``-2.0``): :math:`b`,
+  the penalty for finishing with any target missing.
+- ``premature_finish_missing_fraction_coefficient`` (float <= 0, default
+  ``-3.0``): :math:`c`, scaled by the *fraction* :math:`M/N` of targets still
+  missing.
 
-With the defaults, FINISH pays ``+N`` (e.g. ``+3`` for 3 rooted targets) or
-``-M`` (``-1`` with one target missing). There are no fixed completion
-bonuses or premature-termination penalties; the obsolete parameters
-(``completion_reward``, ``completion_reward_per_target``,
+With the defaults:
+
+=====  ========  ==========================
+``N``  ``M``     :math:`R_{\text{FINISH}}`
+=====  ========  ==========================
+any    0         +5
+1      1         -5
+2      1         -3.5
+3      2 / 1     -4 / -3
+4      2 / 1     -3.5 / -2.75
+any    ``N``     -5 (no target rooted)
+=====  ========  ==========================
+
+**What counts as captured.** A target counts only once it has ROOT access;
+USER access does not count, and non-sensitive hosts never enter the
+calculation (both counts come from
+:meth:`NasimEmuAdapter.sensitive_target_status <marla.environment.nasimemu_adapter.NasimEmuAdapter.sensitive_target_status>`).
+
+**Normalization by target count.** The premature penalty depends on the
+fraction of targets still missing, not on their absolute number, and the
+successful reward is a constant. Scenarios of every size therefore share the
+same FINISH-reward range: exactly ``+5`` for a successful FINISH, and between
+``-2`` (almost done) and ``-5`` (nothing rooted) for a premature one. A
+4-target scenario's successful FINISH earns the same ``+5`` as a 1-target
+scenario's; NASimEmu's own rewards for rooting each sensitive host still
+scale with the number of targets.
+
+**Obsolete parameters.** The earlier per-target parameters
+(``successful_finish_reward_per_target``,
+``premature_finish_reward_per_remaining_target``) and the even older fixed
+ones (``completion_reward``, ``completion_reward_per_target``,
 ``premature_finish_penalty``, ``premature_finish_penalty_per_remaining_target``)
-are rejected as unknown keys. FINISH terminates the episode (no NASimEmu
-action is executed). The FINISH reward enters ``nasimemu_reward``/
-``benchmark_return`` once; for assisted agents the consultation cost is
-subtracted only in the training reward. No target-state information is
-added to the agent's observations.
+are rejected with an error naming the replacement fields; they are never
+silently applied or translated.
+
+FINISH terminates the episode (no NASimEmu action is executed). The FINISH
+reward enters ``nasimemu_reward``/``benchmark_return`` once; for assisted
+agents the consultation cost is subtracted only in the training reward, and
+FINISH itself never consults the Plan Maker or costs a consultation. Baseline
+and assisted agents use the same reward calculation. No target-state
+information is added to the agent's observations.
 
 **Zero-target instances.** The objective needs at least one sensitive target
--- with none, "all targets rooted" is vacuously true. ``marla run``'s
-preflight rejects a scenario that has no sensitive target on any
-realization. NASimEmu draws each host's sensitivity independently, so a
-randomized scenario can occasionally generate an instance without targets;
+-- with none, "all targets rooted" is vacuously true and :math:`M/N` is
+undefined. ``marla run``'s preflight rejects a scenario that has no sensitive
+target on any realization. NASimEmu draws each host's sensitivity
+independently, so a randomized scenario can occasionally generate an instance
+without targets;
 :meth:`NasimEmuAdapter.reset <marla.environment.nasimemu_adapter.NasimEmuAdapter.reset>`
 discards such an instance and regenerates it from a seed derived
 deterministically from the episode seed (episodes are conditioned on having
@@ -240,19 +277,43 @@ are part of the evaluation advisory-cache key, so responses cached under an
 earlier prompt version or a different reward are never reused.
 
 **Resuming checkpoints.** Checkpoints record the run's FINISH-reward
-semantics (``finish_reward_semantics``: both coefficients). ``marla run
---resume`` refuses a checkpoint whose recorded semantics differ from the
-resuming config's, so a run can never silently continue under a different
-reward objective. Evaluation loads never check reward semantics.
+semantics (``finish_reward_semantics``: the formula version, ``3`` for this
+reward, and its three parameters). ``marla run --resume`` refuses a
+checkpoint whose recorded semantics differ from the resuming config's, so a
+run can never silently continue under a different reward objective.
+Checkpoints trained under the earlier per-target reward (version ``2``)
+cannot be resumed at all; they can still be loaded for evaluation, which
+never checks reward semantics.
 
-**Reward scale and PPO.** The default FINISH reward (``+N``/``-M``) is on the
-scale of NASimEmu's own rewards (a rooted sensitive host is worth about
-``+10`` after NASimEmu's ``/10`` scaling, an action costs about ``-0.1``), so
-FINISH does not dominate value targets. FINISH is a true terminal transition
-(GAE uses next value 0) and time-limit truncation is bootstrapped from the
-critic. A timeout still earns no FINISH reward while a premature FINISH
-costs ``-M``, so monitor ``timeout_rate`` alongside
-``successful_finish_rate``.
+**Comparing with earlier results.** This reward changes the training
+objective, not only the reported numbers. Results trained under the earlier
+per-target FINISH reward (``+N`` on success, ``-M`` otherwise) must not be
+compared directly with results trained under this one without controlling
+for the reward difference: ``finish_reward``, ``benchmark_return`` and
+``training_return`` are on different scales, and the policies optimized
+different objectives. ``native_return`` (NASimEmu's own rewards only) and the
+behavioural rates (``successful_finish_rate``, ``premature_finish_rate``,
+``timeout_rate``) are computed the same way under both, but still describe
+policies trained for different objectives.
+
+**Reward scale and PPO.** The default FINISH reward (``+5`` / ``-2`` to
+``-5``) is on the scale of NASimEmu's own rewards (a rooted sensitive host is
+worth about ``+10`` after NASimEmu's ``/10`` scaling, an action costs about
+``-0.1``), so FINISH does not dominate value targets. FINISH is a true
+terminal transition (GAE uses next value 0) and time-limit truncation is
+bootstrapped from the critic. A timeout still earns no FINISH reward, while
+a premature FINISH now costs at least ``2`` (about 20 actions' worth), so
+monitor ``timeout_rate`` alongside ``successful_finish_rate``.
+
+**Early-FINISH collapse is not ruled out.** In a scenario whose targets the
+untrained policy rarely reaches, the stop head can learn to FINISH at the
+first decision before the ordinary-action policy learns to reach a target, if
+the untrained policy's mean return is below that of an immediate FINISH.
+This reward makes an immediate FINISH more expensive (``-5`` instead of
+``-N``), but the untrained policy's own premature FINISHes cost more too, so
+it does not guarantee that such a collapse disappears. Comparing the
+untrained policy's mean return with ``-5`` before training is a cheap check;
+no reward shaping or action-cost change is applied to prevent the collapse.
 
 policy
 ~~~~~~

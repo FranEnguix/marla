@@ -92,10 +92,12 @@ objective:
   description: Obtain the configured target access
   # FINISH reward (defaults shown; omit them to get the same values), paid
   # only when the policy selects FINISH. With N sensitive targets and M of
-  # them still lacking ROOT: successful FINISH (M == 0) = +1 * N, premature
-  # FINISH = -1 * M. Every other action keeps NASimEmu's own reward.
-  successful_finish_reward_per_target: 1.0
-  premature_finish_reward_per_remaining_target: -1.0
+  # them still lacking ROOT: successful FINISH (M == 0) = +5, premature
+  # FINISH = -2 - 3 * (M / N), i.e. between -2 and -5 for every scenario
+  # size. Every other action keeps NASimEmu's own reward.
+  successful_finish_reward: 5.0
+  premature_finish_base_reward: -2.0
+  premature_finish_missing_fraction_coefficient: -3.0
 
 policy:
   algorithm: recurrent_ppo  # only supported value

@@ -95,18 +95,22 @@ def test_prompt_never_offers_finish_and_states_configured_finish_reward():
     prompt = _finish_prompt()
     assert PROMPT_VERSION == "nasimemu-plan-maker-v4-hierarchical-stop"
     assert "NOT one of your candidates" in prompt and "already decided to CONTINUE" in prompt
-    assert "finishing pays +1 per sensitive target in the network if every sensitive target already has root access" in prompt
-    assert "-1 for each sensitive target still lacking root access" in prompt
+    assert "finishing pays +5 if every sensitive target in the network already has root access" in prompt
+    assert "otherwise -2 - 3 x (fraction of sensitive targets still lacking root access)" in prompt
+    assert "i.e. -5 if no sensitive target has root yet (user access does not count as root)" in prompt
+    assert "per sensitive target" not in prompt
     assert 'score "finish"' not in prompt and 'plus "finish"' not in prompt
 
 
-def test_prompt_reflects_configured_coefficients():
-    custom = _finish_prompt(successful_finish_reward_per_target=10.0, premature_finish_reward_per_remaining_target=-5.0)
-    assert "finishing pays +10 per sensitive target" in custom and "otherwise -5 for each sensitive target" in custom
-    assert "+1 per" not in custom
+def test_prompt_reflects_configured_parameters():
+    custom = _finish_prompt(successful_finish_reward=10.0, premature_finish_base_reward=-1.0,
+                            premature_finish_missing_fraction_coefficient=-0.5)
+    assert "finishing pays +10 if every sensitive target" in custom
+    assert "otherwise -1 - 0.5 x (fraction of sensitive targets" in custom and "i.e. -1.5 if no" in custom
+    assert "+5" not in custom
 
 
 def test_prompt_without_reward_spec_labels_defaults_as_defaults():
     objective = AdvisoryObjective(type="capture_target", description="d")
     prompt = build_prompt([], objective, _scoped_observation(), [], consulted_subnet=None, global_candidate_action_count=0)
-    assert "With the default reward configuration, finishing pays +1 per sensitive target" in prompt
+    assert "With the default reward configuration, finishing pays +5 if every sensitive target" in prompt

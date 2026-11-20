@@ -448,8 +448,9 @@ async def run_training_loop(
         NasimEmuAdapter(
             scenario=adapters[0].scenario,
             max_episode_steps=adapters[0].max_episode_steps,
-            successful_finish_reward_per_target=adapters[0].successful_finish_reward_per_target,
-            premature_finish_reward_per_remaining_target=adapters[0].premature_finish_reward_per_remaining_target,
+            successful_finish_reward=adapters[0].successful_finish_reward,
+            premature_finish_base_reward=adapters[0].premature_finish_base_reward,
+            premature_finish_missing_fraction_coefficient=adapters[0].premature_finish_missing_fraction_coefficient,
         )
         if eval_episodes > 0
         else None
@@ -896,8 +897,9 @@ async def run_baseline_training(
         NasimEmuAdapter(
             scenario=scenario_path,
             max_episode_steps=config.environment.max_episode_steps,
-            successful_finish_reward_per_target=config.objective.successful_finish_reward_per_target,
-            premature_finish_reward_per_remaining_target=config.objective.premature_finish_reward_per_remaining_target,
+            successful_finish_reward=config.objective.successful_finish_reward,
+            premature_finish_base_reward=config.objective.premature_finish_base_reward,
+            premature_finish_missing_fraction_coefficient=config.objective.premature_finish_missing_fraction_coefficient,
         )
         for _ in range(config.policy.ppo.num_envs)
     ]

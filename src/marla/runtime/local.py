@@ -142,8 +142,9 @@ async def _build_and_run(
         NasimEmuAdapter(
             scenario=scenario_path,
             max_episode_steps=config.environment.max_episode_steps,
-            successful_finish_reward_per_target=config.objective.successful_finish_reward_per_target,
-            premature_finish_reward_per_remaining_target=config.objective.premature_finish_reward_per_remaining_target,
+            successful_finish_reward=config.objective.successful_finish_reward,
+            premature_finish_base_reward=config.objective.premature_finish_base_reward,
+            premature_finish_missing_fraction_coefficient=config.objective.premature_finish_missing_fraction_coefficient,
         )
         for _ in range(config.policy.ppo.num_envs)
     ]

@@ -19,8 +19,9 @@ from nasimemu.nasim.envs.utils import AccessLevel
 
 from marla.environment.actions import ActionDescriptor, build_legal_actions, parse_host_target_key, resolve_action_target
 from marla.environment.finish import (
-    DEFAULT_PREMATURE_FINISH_REWARD_PER_REMAINING_TARGET,
-    DEFAULT_SUCCESSFUL_FINISH_REWARD_PER_TARGET,
+    DEFAULT_PREMATURE_FINISH_BASE_REWARD,
+    DEFAULT_PREMATURE_FINISH_MISSING_FRACTION_COEFFICIENT,
+    DEFAULT_SUCCESSFUL_FINISH_REWARD,
     compute_finish_reward,
 )
 from marla.environment.graph import GraphObservation, build_graph_observation
@@ -72,16 +73,18 @@ class NasimEmuAdapter:
         self,
         scenario: str,
         max_episode_steps: int,
-        successful_finish_reward_per_target: float = DEFAULT_SUCCESSFUL_FINISH_REWARD_PER_TARGET,
-        premature_finish_reward_per_remaining_target: float = DEFAULT_PREMATURE_FINISH_REWARD_PER_REMAINING_TARGET,
+        successful_finish_reward: float = DEFAULT_SUCCESSFUL_FINISH_REWARD,
+        premature_finish_base_reward: float = DEFAULT_PREMATURE_FINISH_BASE_REWARD,
+        premature_finish_missing_fraction_coefficient: float = DEFAULT_PREMATURE_FINISH_MISSING_FRACTION_COEFFICIENT,
     ) -> None:
-        """FINISH reward coefficients mirror :class:`marla.config.models.ObjectiveConfig`
+        """FINISH reward parameters mirror :class:`marla.config.models.ObjectiveConfig`
         (same defaults); see :mod:`marla.environment.finish`.
         """
         self._scenario = scenario
         self._max_episode_steps = max_episode_steps
-        self._successful_finish_reward_per_target = successful_finish_reward_per_target
-        self._premature_finish_reward_per_remaining_target = premature_finish_reward_per_remaining_target
+        self._successful_finish_reward = successful_finish_reward
+        self._premature_finish_base_reward = premature_finish_base_reward
+        self._premature_finish_missing_fraction_coefficient = premature_finish_missing_fraction_coefficient
         self._env = NASimEmuEnv(
             scenario_name=scenario,
             emulate=False,
@@ -108,12 +111,16 @@ class NasimEmuAdapter:
         return self._scenario
 
     @property
-    def successful_finish_reward_per_target(self) -> float:
-        return self._successful_finish_reward_per_target
+    def successful_finish_reward(self) -> float:
+        return self._successful_finish_reward
 
     @property
-    def premature_finish_reward_per_remaining_target(self) -> float:
-        return self._premature_finish_reward_per_remaining_target
+    def premature_finish_base_reward(self) -> float:
+        return self._premature_finish_base_reward
+
+    @property
+    def premature_finish_missing_fraction_coefficient(self) -> float:
+        return self._premature_finish_missing_fraction_coefficient
 
     @property
     def requested_seed(self) -> int | None:
@@ -231,8 +238,9 @@ class NasimEmuAdapter:
             reward = compute_finish_reward(
                 total_targets,
                 remaining_targets,
-                self._successful_finish_reward_per_target,
-                self._premature_finish_reward_per_remaining_target,
+                self._successful_finish_reward,
+                self._premature_finish_base_reward,
+                self._premature_finish_missing_fraction_coefficient,
             )
             return TransitionResult(
                 state=None,

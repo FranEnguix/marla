@@ -88,11 +88,14 @@ def describe_finish_reward(spec: FinishRewardSpec | None) -> str:
     label = "With the configured reward"
     if spec is None:
         spec, label = FinishRewardSpec(), "With the default reward configuration"
+    coefficient = spec.premature_finish_missing_fraction_coefficient
+    all_missing = spec.premature_finish_base_reward + coefficient
     return (
-        f"{label}, finishing pays {spec.successful_finish_reward_per_target:+g} per sensitive target in the "
-        f"network if every sensitive target already has root access, and otherwise "
-        f"{spec.premature_finish_reward_per_remaining_target:+g} for each sensitive target still lacking root "
-        "access (user access does not count as root). Gaining root itself earns no finish reward."
+        f"{label}, finishing pays {spec.successful_finish_reward:+g} if every sensitive target in the network "
+        f"already has root access, and otherwise {spec.premature_finish_base_reward:+g} "
+        f"{'-' if coefficient < 0 else '+'} {abs(coefficient):g} x (fraction of sensitive targets still lacking "
+        f"root access), i.e. {all_missing:+g} if no sensitive target has root yet (user access does not count as "
+        "root). Gaining root itself earns no finish reward."
     )
 
 

@@ -36,6 +36,11 @@ environment:
 objective:
   type: capture_target
   description: Obtain the configured target access
+  # FINISH reward: +5 if every sensitive target has ROOT, otherwise
+  # -2 - 3 * (fraction of sensitive targets still lacking ROOT).
+  successful_finish_reward: 5.0
+  premature_finish_base_reward: -2.0
+  premature_finish_missing_fraction_coefficient: -3.0
 
 policy:
   algorithm: recurrent_ppo
@@ -128,6 +133,11 @@ environment:
 objective:
   type: capture_target
   description: Obtain the configured target access
+  # FINISH reward: +5 if every sensitive target has ROOT, otherwise
+  # -2 - 3 * (fraction of sensitive targets still lacking ROOT).
+  successful_finish_reward: 5.0
+  premature_finish_base_reward: -2.0
+  premature_finish_missing_fraction_coefficient: -3.0
 
 policy:
   algorithm: recurrent_ppo

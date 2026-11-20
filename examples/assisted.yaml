@@ -86,6 +86,13 @@ objective:
   # sensitive_hosts_total/sensitive_hosts_with_root_access progress
   # counts), so this can stay short.
   description: Obtain the configured target access
+  # FINISH reward (defaults shown), identical to the baseline's: +5 on a
+  # successful FINISH, -2 - 3 * (M / N) with M of N sensitive targets still
+  # lacking ROOT. Consultation costs are charged separately and never
+  # touch it.
+  successful_finish_reward: 5.0
+  premature_finish_base_reward: -2.0
+  premature_finish_missing_fraction_coefficient: -3.0
 
 policy:
   algorithm: recurrent_ppo

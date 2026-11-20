@@ -147,7 +147,7 @@ async def test_replay_at_theta_old_reproduces_old_log_prob_under_trial22_config_
     (4x512, ~10-update) version of this same measurement.
     """
     torch.manual_seed(DIAGNOSTIC_SEED_TRIAL22)
-    # The research config predates the per-target FINISH reward fields; only its
+    # The research config predates the current FINISH reward fields; only its
     # objective block is replaced (the reward does not affect the identity tested).
     data = yaml.safe_load((REPO_ROOT / "research" / "configs" / "ppo_best_hpo.yaml").read_text())
     data["objective"] = {"type": "capture_target", "description": data["objective"]["description"]}

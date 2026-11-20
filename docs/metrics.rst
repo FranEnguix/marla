@@ -176,7 +176,7 @@ partial observability, not necessarily about attack competence.
     a direct query of the underlying simulator's current state rather than
     anything stored (``sensitive_targets_total``, ``sensitive_targets_with_root``,
     ``sensitive_targets_remaining`` -- USER access does not count as
-    "with root"; feeds ``objective.premature_finish_reward_per_remaining_target``);
+    "with root"; the M of the FINISH reward's missing fraction M/N);
     action/target compatibility (see :mod:`marla.environment.action_compatibility`
     -- the same helper drives the action encoder's own input features, so
     these can never drift from what the policy actually saw):

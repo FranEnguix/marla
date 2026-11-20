@@ -75,32 +75,70 @@ class EnvironmentConfig(MarlaBaseModel):
 
 # FINISH reward (see marla.environment.finish), with N sensitive targets in the
 # scenario and M of them still lacking ROOT access when FINISH is selected:
-#   successful FINISH (M == 0): +DEFAULT_SUCCESSFUL_FINISH_REWARD_PER_TARGET * N
-#   premature FINISH  (M > 0):   DEFAULT_PREMATURE_FINISH_REWARD_PER_REMAINING_TARGET * M
-DEFAULT_SUCCESSFUL_FINISH_REWARD_PER_TARGET = 1.0
-DEFAULT_PREMATURE_FINISH_REWARD_PER_REMAINING_TARGET = -1.0
+#   successful FINISH (M == 0): DEFAULT_SUCCESSFUL_FINISH_REWARD                      (+5)
+#   premature FINISH  (M > 0):  DEFAULT_PREMATURE_FINISH_BASE_REWARD
+#                               + DEFAULT_PREMATURE_FINISH_MISSING_FRACTION_COEFFICIENT * M / N  (-2 - 3 M/N)
+DEFAULT_SUCCESSFUL_FINISH_REWARD = 5.0
+DEFAULT_PREMATURE_FINISH_BASE_REWARD = -2.0
+DEFAULT_PREMATURE_FINISH_MISSING_FRACTION_COEFFICIENT = -3.0
+
+# Version of the FINISH-reward *formula* recorded in checkpoints (see
+# ObjectiveConfig.effective_finish_reward): 2 = per-target (+c*N / c*M),
+# 3 = normalized target progress (constant success reward, penalty linear in M/N).
+FINISH_REWARD_SEMANTICS_VERSION = 3
+
+# Earlier FINISH-reward schemes' keys. extra="forbid" would reject them anyway;
+# naming them gives a message that says what replaced them instead of a bare
+# "extra inputs are not permitted".
+_OBSOLETE_FINISH_REWARD_FIELDS = (
+    "successful_finish_reward_per_target",
+    "premature_finish_reward_per_remaining_target",
+    "completion_reward",
+    "completion_reward_per_target",
+    "premature_finish_penalty",
+    "premature_finish_penalty_per_remaining_target",
+)
 
 
 class ObjectiveConfig(MarlaBaseModel):
     type: Literal["capture_target"]
     description: str
-    # The only two FINISH-reward parameters: per-target coefficients, no
-    # fixed bonus/penalty terms. "Remaining" means a sensitive target not yet
-    # at ROOT access (USER access does not count, see
+    # The only three FINISH-reward parameters. "Missing" means a sensitive
+    # target not yet at ROOT access (USER access does not count, see
     # NasimEmuAdapter.sensitive_target_status); non-sensitive hosts never
-    # enter the calculation.
-    successful_finish_reward_per_target: float = Field(default=DEFAULT_SUCCESSFUL_FINISH_REWARD_PER_TARGET, ge=0)
-    premature_finish_reward_per_remaining_target: float = Field(
-        default=DEFAULT_PREMATURE_FINISH_REWARD_PER_REMAINING_TARGET, le=0
+    # enter the calculation. The premature penalty depends on the missing
+    # FRACTION M/N, never on M alone, so scenarios of every size share the
+    # same reward range.
+    successful_finish_reward: float = Field(default=DEFAULT_SUCCESSFUL_FINISH_REWARD, ge=0)
+    premature_finish_base_reward: float = Field(default=DEFAULT_PREMATURE_FINISH_BASE_REWARD, le=0)
+    premature_finish_missing_fraction_coefficient: float = Field(
+        default=DEFAULT_PREMATURE_FINISH_MISSING_FRACTION_COEFFICIENT, le=0
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_obsolete_finish_reward_fields(cls, data):
+        if isinstance(data, dict):
+            obsolete = [key for key in _OBSOLETE_FINISH_REWARD_FIELDS if key in data]
+            if obsolete:
+                raise ValueError(
+                    f"obsolete FINISH-reward parameter(s) {obsolete}: the per-target FINISH reward was replaced "
+                    "by the normalized target-progress reward. Use successful_finish_reward, "
+                    "premature_finish_base_reward and premature_finish_missing_fraction_coefficient "
+                    "(see docs/configuration.rst, 'objective')."
+                )
+        return data
 
     def effective_finish_reward(self) -> dict:
         """Canonical FINISH-reward semantics, persisted in checkpoints and
         compared on resume (see ``marla.learning.checkpoint``)."""
         return {
-            "version": 2,
-            "successful_finish_reward_per_target": float(self.successful_finish_reward_per_target),
-            "premature_finish_reward_per_remaining_target": float(self.premature_finish_reward_per_remaining_target),
+            "version": FINISH_REWARD_SEMANTICS_VERSION,
+            "successful_finish_reward": float(self.successful_finish_reward),
+            "premature_finish_base_reward": float(self.premature_finish_base_reward),
+            "premature_finish_missing_fraction_coefficient": float(
+                self.premature_finish_missing_fraction_coefficient
+            ),
         }
 
 

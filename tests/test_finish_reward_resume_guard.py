@@ -22,8 +22,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SMALL_SCENARIO = str((REPO_ROOT / "tests/data/scenarios/sm_entry_dmz_one_target.v2.yaml").resolve())
 
 DEFAULT = ObjectiveConfig(type="capture_target", description="x").effective_finish_reward()
-SCALED = ObjectiveConfig(type="capture_target", description="x", successful_finish_reward_per_target=2.0,
-                         premature_finish_reward_per_remaining_target=-0.5).effective_finish_reward()
+SCALED = ObjectiveConfig(type="capture_target", description="x", successful_finish_reward=2.0,
+                         premature_finish_missing_fraction_coefficient=-0.5).effective_finish_reward()
+# What a checkpoint trained under the previous per-target reward recorded.
+PER_TARGET_V2 = {"version": 2, "successful_finish_reward_per_target": 1.0,
+                 "premature_finish_reward_per_remaining_target": -1.0}
 
 
 def _save(tmp_path, semantics, name="ckpt.pt"):
@@ -59,10 +62,19 @@ def test_resume_with_matching_semantics(tmp_path):
     assert _load(path, config, restore_rng_state=True, expected_finish_reward=DEFAULT).finish_reward_semantics == DEFAULT
 
 
-@pytest.mark.parametrize("saved", [SCALED, None])
+@pytest.mark.parametrize("saved", [SCALED, PER_TARGET_V2, None])
 def test_resume_with_different_or_missing_semantics_is_refused(tmp_path, saved):
     path, config = _save(tmp_path, saved)
     with pytest.raises(FinishRewardMismatchError, match="different reward objective"):
+        _load(path, config, restore_rng_state=True, expected_finish_reward=DEFAULT)
+
+
+def test_resume_refusal_names_the_right_remedy(tmp_path):
+    path, config = _save(tmp_path, PER_TARGET_V2)
+    with pytest.raises(FinishRewardMismatchError, match="earlier FINISH-reward formula"):
+        _load(path, config, restore_rng_state=True, expected_finish_reward=DEFAULT)
+    path, config = _save(tmp_path, SCALED, name="scaled.pt")
+    with pytest.raises(FinishRewardMismatchError, match="Set the objective's FINISH-reward fields"):
         _load(path, config, restore_rng_state=True, expected_finish_reward=DEFAULT)
 
 
@@ -102,11 +114,11 @@ def test_cli_resume_guard_end_to_end(tmp_path):
     ckpt = next((tmp_path / "runs").rglob("checkpoint.pt"))
     assert peek_checkpoint_metadata(ckpt).finish_reward_semantics == DEFAULT
 
-    ok = _marla(["run", str(_write_config(tmp_path, "guard-b", 24, successful_finish_reward_per_target=1.0)),
+    ok = _marla(["run", str(_write_config(tmp_path, "guard-b", 24, successful_finish_reward=5.0)),
                  "--resume", str(ckpt)])
     assert ok.returncode == 0, ok.stdout + ok.stderr
 
-    bad = _marla(["run", str(_write_config(tmp_path, "guard-c", 24, premature_finish_reward_per_remaining_target=-2.0)),
+    bad = _marla(["run", str(_write_config(tmp_path, "guard-c", 24, premature_finish_base_reward=-1.0)),
                   "--resume", str(ckpt)])
     assert bad.returncode != 0 and "different reward objective" in bad.stdout + bad.stderr
     assert not any((tmp_path / "runs").rglob("guard-c"))
