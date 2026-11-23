@@ -510,6 +510,25 @@ policy
   checkpoints; a mismatch is rejected on load (a checkpoint saved before
   they existed loads as both disabled). The evidence/history metrics in
   ``decisions.csv``/``rollouts.csv`` are recorded whichever is enabled.
+- ``query_gate`` (assisted variant only; ``context_features`` requires
+  ``consultation.mode: learned``):
+
+  - ``context_features`` (bool, default ``false``): add the observable
+    progress/uncertainty context ``c_t``
+    (:meth:`marla.environment.action_context.EpisodeActionMemory.query_context`,
+    10 features of the agent's own episode before the decision; see
+    :doc:`architecture`, step 1) to the learned query gate's inputs. It enters
+    through a zero-initialized block created without drawing from the RNG,
+    so the gate starts with exactly the original weights and query
+    probabilities; only PPO (through the query decision's log-probability,
+    with the existing consultation cost) can make it matter -- it is not a
+    rule such as "consult after three failures". FINISH still never queries.
+    ``c_t`` is stored on the rollout record and replayed verbatim; changes in
+    the action distribution's entropy are deliberately not included, because
+    they depend on the policy parameters and could not be replayed exactly.
+    Recorded in checkpoints (``architecture_features``); a mismatch is
+    rejected on load. ``decisions.csv`` records ``steps_since_progress`` for
+    every run.
 - ``information_gain`` (reconnaissance support, requires
   ``action_evidence``; :mod:`marla.learning.information_gain`):
 

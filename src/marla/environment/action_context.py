@@ -126,6 +126,24 @@ _COUNT_CAP = 4
 INFORMATION_GAP_FEATURE_DIM = 3
 _GAP_COUNT_CAP = 8
 
+# Query Gate context c_t (policy.query_gate.context_features), from the
+# agent's own executed actions and consultations before the decision:
+#
+#  0  steps_since_progress          -- decisions since the last action that changed the visible
+#                                      observation (or since the episode start), min(n, 10) / 10
+#  1  recent_unproductive_fraction  -- of the last 5 executed actions
+#  2  consecutive_failures          -- trailing run of failed actions, min(n, 5) / 5
+#  3  repeated_attempt_fraction     -- last 5 actions that repeated an action already attempted this episode
+#  4  unknown_service_fraction      -- visible hosts without access whose services are not yet revealed
+#  5  recent_rejected_consultations -- of the last (up to) 3 consultations, the share rejected
+#  6  last_advice_productive        -- the action taken after the latest accepted advice changed the observation
+#  7  has_previous_advice           -- an accepted advice was acted on this episode
+#  8  steps_since_consultation      -- min(n, 10) / 10, 1 before the first consultation
+#  9  current_subnet_unproductive   -- of the last 5 actions in the subnet of the latest action, the share
+#                                      that changed nothing
+QUERY_CONTEXT_DIM = 10
+_RECENT_WINDOW = 5
+
 _REQUIREMENT_ACTION_TYPES = frozenset({"exploit", "privilege_escalation"})
 _SCAN_INFORMATION = {"service_scan": "services", "os_scan": "os", "process_scan": "processes"}
 
@@ -185,6 +203,9 @@ class ExecutedAction:
     # Subnet of each network-level change (a completed subnet scan), parallel
     # to the network-level entries of ``changes``.
     network_change_subnets: tuple[int, ...] = ()
+    # The decision consulted the Plan Maker / its advice was accepted (Query Gate context).
+    consulted: bool = False
+    advice_accepted: bool = False
 
 
 _ACCESS_LABEL = {0: "none", 1: "user", 2: "root"}
@@ -333,9 +354,17 @@ class EpisodeActionMemory:
     def __init__(self) -> None:
         self.reset()
 
+    QUERY_CONTEXT_FEATURES = (
+        "steps_since_progress", "recent_unproductive_fraction", "consecutive_failures",
+        "repeated_attempt_fraction", "unknown_service_fraction", "recent_rejected_consultations",
+        "last_advice_productive", "has_previous_advice", "steps_since_consultation", "current_subnet_unproductive",
+    )
+
     def reset(self) -> None:
-        # Chronological executed-action log (Plan Maker history).
+        # Chronological executed-action log (Plan Maker history, Query Gate context).
         self._executed: list[ExecutedAction] = []
+        # (decision step, accepted) of every consultation this episode.
+        self._consultations: list[tuple[int, bool]] = []
         self._information: dict[str, _HostInformation] = {}
         self._history: dict[str, _ActionHistory] = {}
         # (action_type, name) -> target keys where it failed without changing anything (metric only).
@@ -585,6 +614,8 @@ class EpisodeActionMemory:
         state_before: EnvironmentState,
         state_after: EnvironmentState,
         outcome: ObservedActionOutcome,
+        consulted: bool = False,
+        advice_accepted: bool = False,
     ) -> None:
         """Append one completed non-FINISH action (after its transition)."""
         if descriptor.is_finish:
@@ -598,8 +629,59 @@ class EpisodeActionMemory:
             step=step, action_id=descriptor.action_id, action_type=descriptor.action_type,
             target_key=descriptor.target_key, target_subnet=subnet, succeeded=outcome.succeeded,
             failure_category=outcome.failure_category, productive=outcome.productive, changes=changes,
-            network_change_subnets=scanned,
+            network_change_subnets=scanned, consulted=consulted, advice_accepted=advice_accepted,
         ))
+
+    def record_consultation(self, step: int, accepted: bool) -> None:
+        """A consultation at decision ``step`` (recorded after its response)."""
+        self._consultations.append((step, accepted))
+
+    def steps_since_progress(self, step: int) -> int:
+        """Decisions since the latest action that changed the visible
+        observation, or since the episode start (``step``) without one."""
+        for action in reversed(self._executed):
+            if action.productive:
+                return step - action.step
+        return step
+
+    def query_context(self, step: int, facts_by_target: dict[str, VisibleHostFacts]) -> Tensor:
+        """``c_t`` of the decision at ``step`` (see QUERY_CONTEXT_DIM): only
+        actions and consultations before it, never the advice a query at
+        ``step`` would return."""
+        executed = self._executed
+        recent = executed[-_RECENT_WINDOW:]
+        trailing_failures = 0
+        for action in reversed(executed):
+            if action.succeeded:
+                break
+            trailing_failures += 1
+        seen: set[str] = set()
+        repeats = []
+        for action in executed:
+            repeats.append(action.action_id in seen)
+            seen.add(action.action_id)
+        uncompromised = [f for f in facts_by_target.values() if int(f.access) == 0]
+        unknown_services = [
+            f for f in uncompromised if not self.information_available(f.target_key, f)[0]
+        ]
+        consultations = self._consultations[-3:]
+        advised = [a for a in executed if a.advice_accepted]
+        same_subnet = (
+            [a for a in executed if a.target_subnet == executed[-1].target_subnet][-_RECENT_WINDOW:] if executed else []
+        )
+        values = [
+            min(self.steps_since_progress(step), 10) / 10,
+            sum(not a.productive for a in recent) / len(recent) if recent else 0.0,
+            min(trailing_failures, _RECENT_WINDOW) / _RECENT_WINDOW,
+            sum(repeats[-_RECENT_WINDOW:]) / len(recent) if recent else 0.0,
+            len(unknown_services) / len(uncompromised) if uncompromised else 0.0,
+            sum(not accepted for _, accepted in consultations) / len(consultations) if consultations else 0.0,
+            float(advised[-1].productive) if advised else 0.0,
+            float(bool(advised)),
+            min(step - self._consultations[-1][0], 10) / 10 if self._consultations else 1.0,
+            sum(not a.productive for a in same_subnet) / len(same_subnet) if same_subnet else 0.0,
+        ]
+        return torch.tensor(values, dtype=torch.float32)
 
     @property
     def executed_actions(self) -> tuple[ExecutedAction, ...]:

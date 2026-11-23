@@ -265,6 +265,11 @@ class StepRecord:
     # estimate for the selected action (metric only; None for FINISH).
     information_gap_features: torch.Tensor | None = None
     predicted_information_gain: float | None = None
+    # Query Gate context c_t (policy.query_gate.context_features; None
+    # otherwise and for FINISH-only states) -- replayed verbatim -- and the
+    # decisions since the last visible progress (every run; metric).
+    query_context: torch.Tensor | None = None
+    steps_since_progress: int | None = None
     # Metric-only summaries: the selected action's pre-action evidence/history
     # and its observable outcome (None for FINISH, which runs no action).
     selected_action_context: SelectedActionContext | None = None
@@ -613,7 +618,15 @@ class RolloutCollector:
                 ),
             )
 
-            decision = await self._decide(legal_actions, step_out, state)
+            # Observable progress/uncertainty context of the query decision
+            # (past outcomes only), stored for replay; steps_since_progress is
+            # recorded for every run (decisions.csv).
+            steps_since_progress = self._action_memory.steps_since_progress(self._episode_steps)
+            query_context = (
+                self._action_memory.query_context(self._episode_steps, facts_by_target)
+                if self._consultation_enabled and self._policy.query_gate_context_enabled else None
+            )
+            decision = await self._decide(legal_actions, step_out, state, query_context)
             action_index = decision["action_index"]
             selected = legal_actions[action_index]
             assert selected.is_finish == decision["stop_selected"]
@@ -644,7 +657,8 @@ class RolloutCollector:
                 self._action_memory.record(selected, self._episode_steps, facts_after, observed_outcome)
                 self._action_memory.log_executed(
                     selected, self._episode_steps, facts_by_target, facts_after, state, transition.state,
-                    observed_outcome,
+                    observed_outcome, consulted=decision["sampled_query"],
+                    advice_accepted=decision["plan_maker_validation_status"] == "accepted",
                 )
 
             # A stop request arriving during this step's (possibly slow,
@@ -686,6 +700,8 @@ class RolloutCollector:
                 evidence_features=evidence_matrix,
                 history_features=history_matrix,
                 information_gap_features=information_gap_matrix,
+                query_context=query_context,
+                steps_since_progress=steps_since_progress,
                 predicted_information_gain=(
                     float(torch.sigmoid(step_out.information_gain_logits[action_index].detach()))
                     if step_out.information_gain_logits is not None and not selected.is_finish else None
@@ -867,7 +883,10 @@ class RolloutCollector:
             return self._evaluation_sampler.sample_action(probs)
         return int(torch.distributions.Categorical(probs=probs).sample().item())
 
-    async def _decide(self, legal_actions: list[ActionDescriptor], step_out, state: EnvironmentState) -> dict:
+    async def _decide(
+        self, legal_actions: list[ActionDescriptor], step_out, state: EnvironmentState,
+        query_context: torch.Tensor | None = None,
+    ) -> dict:
         """The hierarchical decision: stop head first; on CONTINUE, steps 5-7
         of the core invariant (query gate, consultation, advice, ordinary-action
         selection). FINISH never queries the gate or consults the Plan Maker."""
@@ -927,7 +946,7 @@ class RolloutCollector:
             )
             return decision
 
-        query_probability = compute_query_probability(self._policy, step_out, self._consultation_cost)
+        query_probability = compute_query_probability(self._policy, step_out, self._consultation_cost, query_context)
         # query_probability is always computed and recorded (for comparison)
         # regardless of query_mode -- only which of NO_QUERY/ALWAYS_QUERY/the
         # gate's own decision actually gets *sampled* is overridden.
@@ -1011,6 +1030,7 @@ class RolloutCollector:
             )
             plan_maker_request_id = result.request_id
             plan_maker_response_status = result.status
+            self._action_memory.record_consultation(self._episode_steps, accepted=result.status == "accepted")
             plan_maker_latency_ms = result.latency_ms
             plan_maker_input_tokens = result.input_tokens
             plan_maker_output_tokens = result.output_tokens

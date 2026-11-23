@@ -408,6 +408,22 @@ class ActionHistoryConfig(MarlaBaseModel):
     enabled: bool = False
 
 
+class QueryGateConfig(MarlaBaseModel):
+    """The learned query gate (assisted variant). ``context_features`` adds
+    an observable progress/uncertainty context of the agent's own recent
+    trajectory to its inputs (see
+    ``EpisodeActionMemory.query_context`` and :mod:`marla.learning.query_gate`):
+    steps since visible progress, recent unproductive actions, consecutive
+    failures, repeated attempts, unknown service information, recent
+    rejected consultations, whether the last accepted advice led to progress,
+    steps since the last consultation, whether the current subnet looks
+    unproductive. It enters through a zero-initialized block, so the gate
+    starts exactly as without it; PPO alone learns its use. Requires
+    ``consultation.mode: learned``."""
+
+    context_features: bool = False
+
+
 class InformationGainConfig(MarlaBaseModel):
     """Reconnaissance support (see :mod:`marla.learning.information_gain`):
     information-gap features ``u_t(a)`` (host-level counts of still-unknown
@@ -436,6 +452,7 @@ class PolicyConfig(MarlaBaseModel):
     action_evidence: ActionEvidenceConfig = Field(default_factory=ActionEvidenceConfig)
     action_history: ActionHistoryConfig = Field(default_factory=ActionHistoryConfig)
     information_gain: InformationGainConfig = Field(default_factory=InformationGainConfig)
+    query_gate: QueryGateConfig = Field(default_factory=QueryGateConfig)
 
     @model_validator(mode="after")
     def _information_gain_requires_evidence(self) -> "PolicyConfig":
@@ -766,6 +783,12 @@ class Config(MarlaBaseModel):
                 f"({self.xmpp.server!r}) -- SPADE connects each agent to its own JID's domain, not to "
                 f"xmpp.server. Mismatched: {', '.join(mismatched)}"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _check_query_gate_context_requires_consultation(self) -> "Config":
+        if self.policy.query_gate.context_features and self.consultation.mode != "learned":
+            raise ValueError("policy.query_gate.context_features requires consultation.mode: learned")
         return self
 
     @model_validator(mode="after")

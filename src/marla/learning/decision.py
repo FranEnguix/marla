@@ -148,14 +148,22 @@ from marla.learning.recurrent_policy import PolicyStepOutput, RecurrentPolicy
 _EPSILON = 1e-12
 
 
-def compute_query_probability(policy: RecurrentPolicy, step_output: PolicyStepOutput, kappa: float) -> Tensor:
+def compute_query_probability(
+    policy: RecurrentPolicy, step_output: PolicyStepOutput, kappa: float, context: Tensor | None = None
+) -> Tensor:
     """p_t^q, before sampling (spec section 14) -- over the ordinary actions
-    only: the gate is consulted only after a CONTINUE decision."""
+    only: the gate is consulted only after a CONTINUE decision. ``context``:
+    the stored Query Gate context c_t (policy.query_gate.context_features),
+    required exactly when the gate was built with it."""
     device = step_output.z.device
     entropy = compute_base_entropy(step_output.base_probs)
     margin = compute_top_two_margin(step_output.base_logits)
     num_actions_t = torch.tensor(float(step_output.num_ordinary_actions), device=device)
     kappa_t = torch.tensor(float(kappa), device=device)
+    if policy.query_gate_context_enabled:
+        if context is None:
+            raise ValueError("this policy's query gate needs its context features")
+        return policy.query_gate(step_output.z, entropy, margin, num_actions_t, kappa_t, context=context.to(device))
     return policy.query_gate(step_output.z, entropy, margin, num_actions_t, kappa_t)
 
 

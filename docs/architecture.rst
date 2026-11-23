@@ -139,7 +139,16 @@ Every environment step in the assisted variant is a *compound decision*
    computes a probability of consulting the Plan Maker *this step*, as a
    function of the recurrent state, base-policy entropy, top-two-action
    margin, candidate-set size, and the configured consultation cost --
-   never a fixed schedule or a rule.
+   never a fixed schedule or a rule. With ``policy.query_gate.context_features``
+   it also receives an observable progress/uncertainty context ``c_t`` of the
+   agent's own episode so far (decisions since visible progress, recent
+   unproductive actions, consecutive failures, repeated attempts, unknown
+   service information, recently rejected consultations, whether the last
+   accepted advice led to progress, decisions since the last consultation,
+   whether the current subnet looks unproductive), through a separate
+   zero-initialized weight block: ``p_q = sigma(f_q([z, H, Delta, N, kappa]) + W_c c_t)``.
+   ``c_t`` uses only outcomes before the decision -- never the advice the
+   query would return -- and is stored with the rollout for PPO replay.
 2. That probability is sampled (training, and ``STOCHASTIC_POLICY``
    checkpoint evaluation) or thresholded at 0.5 (deterministic/``GREEDY``
    evaluation, see :func:`marla.learning.rollout.run_evaluation_episodes`

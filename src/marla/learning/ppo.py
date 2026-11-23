@@ -268,7 +268,10 @@ def _replay_chunk(
         query_probability = None
         final_logits = out.base_logits
         if policy.consultation_enabled and num_ordinary > 0:
-            query_probability = compute_query_probability(policy, out, consultation_cost)
+            query_probability = compute_query_probability(
+                policy, out, consultation_cost,
+                record.query_context.to(device) if record.query_context is not None else None,
+            )
 
         if policy.consultation_enabled and not record.stop_selected:
             # Subnet-scoped consultation replay (spec section 13/14): the

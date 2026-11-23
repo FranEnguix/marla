@@ -150,6 +150,12 @@ policy:
   information_gain:  # see baseline.yaml (requires action_evidence)
     enabled: false
     loss_coefficient: 0.1
+  # Learned query gate: add an observable progress/uncertainty context of
+  # the episode so far (stalls, failures, repeated attempts, unknown
+  # services, recent rejected/unproductive advice) to its inputs. Enters
+  # through a zero-initialized block; PPO learns its use. Off by default.
+  query_gate:
+    context_features: false
 
 consultation:
   # learned: requires exactly one `gatekeeper:` and one `agents[]` entry

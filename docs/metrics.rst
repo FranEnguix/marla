@@ -232,7 +232,10 @@ partial observability, not necessarily about attack competence.
     ``consulted_subnet_probability_before_discouragement``, the consulted
     subnet's conditional (ordinary-action) probability mass with and without
     the discouragement term -- their difference is the mass shifted away.
-    ``predicted_information_gain`` (``policy.information_gain`` only, ``null``
+    ``steps_since_progress`` (every run): decisions since the latest action
+    that changed the visible observation (or since the episode start) -- one
+    of the Query Gate context features, recorded for consultation-after-stall
+    analyses. ``predicted_information_gain`` (``policy.information_gain`` only, ``null``
     otherwise and for FINISH): the auxiliary predictor's collection-time
     estimate that the selected action changes the visible observation.
 

@@ -115,7 +115,7 @@ _DECISIONS_FIELDS = [
     "plan_maker_top_action_id", "selected_action_plan_maker_rank", "beta", "alpha",
     "advice_changed_top_action",
     "plan_maker_input_tokens", "plan_maker_output_tokens", "plan_maker_total_tokens", "plan_maker_reasoning_tokens",
-    "plan_maker_history_length", "predicted_information_gain",
+    "plan_maker_history_length", "predicted_information_gain", "steps_since_progress",
     "plan_maker_subnet_discouragement", "subnet_discouragement_applied",
     "consulted_subnet_probability", "consulted_subnet_probability_before_discouragement",
     # Subnet-scoped consultation (spec sections 2-23): consultation_scope/
@@ -637,6 +637,7 @@ def _decision_row(record: StepRecord, advantage: float, return_target: float) ->
         "plan_maker_reasoning_tokens": record.plan_maker_reasoning_tokens,
         "plan_maker_history_length": record.plan_maker_history_length,
         "predicted_information_gain": record.predicted_information_gain,
+        "steps_since_progress": record.steps_since_progress,
         "plan_maker_subnet_discouragement": record.plan_maker_subnet_discouragement,
         "subnet_discouragement_applied": record.subnet_discouragement_applied,
         "consulted_subnet_probability": record.consulted_subnet_probability,

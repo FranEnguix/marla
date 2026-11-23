@@ -142,7 +142,7 @@ def config_hash(config: Config) -> str:
 
     ``policy.action_evidence``/``policy.action_history`` and
     ``consultation.action_history``/``consultation.subnet_discouragement``
-    and ``policy.information_gain`` are likewise dropped while disabled
+    and ``policy.information_gain`` and ``policy.query_gate`` are likewise dropped while disabled
     (their default), so configs written before these blocks existed keep
     their hash.
     """
@@ -154,6 +154,8 @@ def config_hash(config: Config) -> str:
             del dumped["policy"][block]
     if dumped["policy"].get("information_gain", {}).get("enabled") is False:
         del dumped["policy"]["information_gain"]
+    if dumped["policy"].get("query_gate") == {"context_features": False}:
+        del dumped["policy"]["query_gate"]
     for block in ("action_history", "subnet_discouragement"):
         if dumped["consultation"].get(block, {}).get("enabled") is False:
             del dumped["consultation"][block]

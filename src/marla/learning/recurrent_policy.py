@@ -43,7 +43,12 @@ from torch import Tensor, nn
 from torch_geometric.utils import softmax as scatter_softmax
 
 from marla.config.models import PolicyConfig
-from marla.environment.action_context import EVIDENCE_FEATURE_DIM, HISTORY_FEATURE_DIM, INFORMATION_GAP_FEATURE_DIM
+from marla.environment.action_context import (
+    EVIDENCE_FEATURE_DIM,
+    HISTORY_FEATURE_DIM,
+    INFORMATION_GAP_FEATURE_DIM,
+    QUERY_CONTEXT_DIM,
+)
 from marla.environment.actions import ActionDescriptor, count_ordinary_actions
 from marla.environment.graph import NODE_FEATURE_DIM, GraphObservation
 from marla.environment.visible_facts import visible_progress_dim
@@ -190,15 +195,19 @@ class RecurrentPolicy(nn.Module):
         # Assisted-variant-only heads (spec section 11): baseline and
         # assisted otherwise share every parameter above unchanged, so the
         # additional parameter count is exactly these three modules.
+        self.query_gate_context_enabled = consultation_enabled and policy_config.query_gate.context_features
         if consultation_enabled:
-            self.query_gate = QueryGate(recurrent_hidden_size=rc_cfg.hidden_size)
+            self.query_gate = QueryGate(
+                recurrent_hidden_size=rc_cfg.hidden_size,
+                context_size=QUERY_CONTEXT_DIM if self.query_gate_context_enabled else 0,
+            )
             self.trust_head = TrustHead(recurrent_hidden_size=rc_cfg.hidden_size)
             self.advice_scale = AdviceScale()
 
     def architecture_features(self) -> dict[str, bool]:
         """Optional components that change parameter shapes, recorded in and
         checked against every checkpoint (see marla.learning.checkpoint)."""
-        return {"information_gain": self.information_gain_enabled}
+        return {"information_gain": self.information_gain_enabled, "query_gate_context": self.query_gate_context_enabled}
 
     @property
     def device(self) -> torch.device:
