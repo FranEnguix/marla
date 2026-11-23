@@ -400,6 +400,14 @@ policy
   - ``action_entropy_coefficient`` (float >= 0): entropy bonus weight for
     the hierarchical stop/action decision, ``H(stop) + (1 - p_stop) *
     H(pi_action)`` (see :doc:`architecture`).
+  - ``stop_entropy_coefficient`` (float >= 0 or null, default ``null``):
+    null keeps ``action_entropy_coefficient`` for both parts of that
+    entropy (exactly the objective above). Set, the bonus becomes
+    ``stop_entropy_coefficient * H(stop) + action_entropy_coefficient *
+    (1 - p_stop) * H(pi_action)``: the stop decision's pull towards
+    ``p_stop = 0.5`` can be weakened or removed (``0.0``) without touching
+    the ordinary-action exploration bonus. ``updates.csv`` reports the
+    weight in force (``stop_entropy_coefficient``).
   - ``max_grad_norm`` (float > 0): gradient clipping norm.
   - ``optimizer``: only ``adam`` is supported -- an unrecognized ``type``
     is rejected rather than silently falling back to something else.
@@ -484,6 +492,26 @@ policy
     head's output bias at initialization is ``logit(initial_stop_probability)``,
     so an untrained policy explores instead of stopping on half of its
     decisions. PPO trains the stop probability from there.
+  - ``supervision`` -- optional completion-aware stopping supervision:
+    ``enabled`` (bool, default ``false``) and ``loss_coefficient`` (float
+    >= 0, default ``0.1``). Adds ``loss_coefficient * mean(-log sigma(s_t))``
+    over the minibatch's decision states whose decision-time simulator label
+    (``objective_satisfied_before_action``, the completion predictor's
+    target) says the objective is complete and where CONTINUE was possible.
+    The label is a training target only, never an input; incomplete states
+    receive no "never FINISH" target, so PPO alone decides whether ending an
+    incomplete mission can pay off; FINISH is never forced and the FINISH
+    reward is unchanged. Keep the coefficient small relative to the PPO
+    terms. ``updates.csv``: ``stop_supervision_loss`` (before the
+    coefficient) and ``stop_supervision_states`` (null when disabled).
+
+  Deterministic calibration (evaluation only): greedy evaluation FINISHes
+  when ``p_stop >= 0.5``.
+  :func:`marla.evaluation.checkpoint_eval.evaluate_checkpoint` accepts
+  ``stop_threshold`` (GREEDY only) to evaluate another threshold without
+  changing the weights -- select it on validation realizations, never on
+  the held-out test set, and report the 0.5 result alongside. The rule
+  never reads the simulator's completion state.
 - ``action_evidence`` / ``action_history`` (each ``enabled``, bool, default
   ``false``): optional per-action context for the ordinary-action scorer,
   :math:`b_{t,i} = w^\top \tanh(W_z z_t + W_e e_{t,i} + W_x x_{t,i})`

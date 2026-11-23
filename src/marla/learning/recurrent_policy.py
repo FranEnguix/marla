@@ -181,6 +181,8 @@ class RecurrentPolicy(nn.Module):
         # here so PPO can read them without extra plumbing.
         self.completion_predictor_config = policy_config.completion_predictor
         self.completion_predictor_enabled = policy_config.completion_predictor.enabled
+        # Completion-aware stopping supervision (training-time only, read by PPO).
+        self.stop_supervision_config = policy_config.stop_head.supervision
         hidden = rc_cfg.hidden_size
         if self.completion_predictor_enabled:
             self.completion_head = nn.Sequential(nn.Linear(hidden, hidden), nn.ReLU(), nn.Linear(hidden, 1))

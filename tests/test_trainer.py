@@ -135,6 +135,8 @@ async def test_baseline_smoke_run_cpu_small_scenario():
         # Optional auxiliary predictor (policy.information_gain): None while disabled.
         "information_gain_loss", "information_gain_samples", "information_gain_accuracy", "information_gain_brier",
         "information_gain_label_rate", "information_gain_mean_prediction",
+        # Optional completion-aware stopping supervision: None while disabled.
+        "stop_supervision_loss", "stop_supervision_states",
     }
     for m in result.update_metrics:
         # Rollout-level aggregates that can legitimately be None/NaN in

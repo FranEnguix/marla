@@ -462,6 +462,16 @@ partial observability, not necessarily about attack competence.
     because the environment is partially observable, a completed state can
     look identical to an incomplete one, so neither the predictor nor the
     stop head can be expected to separate them perfectly.
+    ``stop_entropy_coefficient`` (the weight of H(stop) in force; equals
+    ``action_entropy_coefficient`` unless ``ppo.stop_entropy_coefficient``
+    is set), ``stop_supervision_loss`` / ``stop_supervision_states``
+    (completion-aware stopping supervision: the auxiliary loss before its
+    coefficient and the number of completed decision states it used;
+    ``null`` when disabled). Information-gain predictor
+    (``policy.information_gain``): ``information_gain_loss``,
+    ``information_gain_samples``, ``information_gain_accuracy``,
+    ``information_gain_brier``, ``information_gain_label_rate``,
+    ``information_gain_mean_prediction`` (``null`` when disabled).
 
     Subnet-exploration aggregates (all computed from the visible-only
     ``VisibleNetworkExploration`` facts described above, never true

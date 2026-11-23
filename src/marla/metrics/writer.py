@@ -393,6 +393,9 @@ _UPDATES_FIELDS = [
     # action changed the visible observation (null when disabled).
     "information_gain_loss", "information_gain_samples", "information_gain_accuracy", "information_gain_brier",
     "information_gain_label_rate", "information_gain_mean_prediction",
+    # Stop-head training: the stop-entropy weight in force and the optional
+    # completion-aware stopping supervision (null when disabled).
+    "stop_entropy_coefficient", "stop_supervision_loss", "stop_supervision_states",
     # State-N-conditioned per-minibatch diagnostics (no-visible-target-
     # FINISH collapse investigation, spec sections 26-28). "real_sample_count"
     # names this exactly (this minibatch's true timestep count -- no

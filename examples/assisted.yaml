@@ -123,6 +123,7 @@ policy:
     # gate exists there); here it actually matters.
     query_entropy_coefficient: 0.01
     action_entropy_coefficient: 0.01
+    stop_entropy_coefficient: null  # see baseline.yaml
     max_grad_norm: 0.5
     optimizer:
       type: adam
@@ -138,6 +139,9 @@ policy:
     max_positive_class_weight: 10.0
   stop_head:
     initial_stop_probability: 0.05
+    supervision:  # see baseline.yaml
+      enabled: false
+      loss_coefficient: 0.1
   # Optional per-action context for the ordinary-action scorer (defaults
   # shown): evidence relating each exploit/privesc's prerequisites to what
   # has been observed about its target, and an episode-local history of

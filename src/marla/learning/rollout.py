@@ -425,6 +425,7 @@ class RolloutCollector:
         env_index: int | None = None,
         evaluation_sampler: EvaluationSampler | None = None,
         consultation_options: ConsultationOptions | None = None,
+        deterministic_stop_threshold: float | None = None,
     ) -> None:
         """``episode_id_offset``/``env_index``: multi-environment PPO
         collection support (spec: the 2048-transition, 4-independent-
@@ -460,6 +461,14 @@ class RolloutCollector:
             raise ValueError("consult_fn is required when consultation_enabled=True")
         if deterministic and evaluation_sampler is not None:
             raise ValueError("evaluation_sampler (stochastic evaluation) cannot be combined with deterministic=True")
+        # Greedy evaluation only: FINISH iff p_stop >= this threshold (0.5 =
+        # the Bernoulli mode, MARLA's rule). Calibration without touching the
+        # weights; never used for training collection.
+        if deterministic_stop_threshold is not None and not deterministic:
+            raise ValueError("deterministic_stop_threshold requires deterministic (greedy) evaluation")
+        if deterministic_stop_threshold is not None and not 0.0 < deterministic_stop_threshold < 1.0:
+            raise ValueError("deterministic_stop_threshold must be in (0, 1)")
+        self._stop_threshold = 0.5 if deterministic_stop_threshold is None else float(deterministic_stop_threshold)
 
         self._adapter = adapter
         self._policy = policy
@@ -869,7 +878,7 @@ class RolloutCollector:
             return True, 1.0
         stop_probability = torch.sigmoid(step_out.stop_logit.detach())
         if self._deterministic:
-            stop = bool(stop_probability.item() >= 0.5)  # Bernoulli mode
+            stop = bool(stop_probability.item() >= self._stop_threshold)  # Bernoulli mode at 0.5
         elif self._evaluation_sampler is not None:
             stop = self._evaluation_sampler.sample_stop(stop_probability)
         else:

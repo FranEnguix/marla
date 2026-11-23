@@ -171,6 +171,10 @@ class ReplayOutputs:
     conditional_action_entropies: Tensor
     query_entropies: Tensor | None  # (1 - p_stop) * H(q); None for consultation_enabled=False
     stop_probabilities: Tensor  # detached, current parameters
+    # Stop logits WITH gradient (completion-aware stopping supervision) and
+    # whether FINISH was forced (no ordinary action: no stop decision).
+    stop_logits: Tensor
+    stop_forced: Tensor
     # Raw completion logits WITH gradient (for the auxiliary loss); None when
     # the completion predictor is disabled. Labels are the records' stored
     # objective_satisfied_before_action.
@@ -229,6 +233,8 @@ def _replay_chunk(
     conditional_entropies: list[Tensor] = []
     query_entropies: list[Tensor] | None = [] if policy.consultation_enabled else None
     stop_probabilities: list[Tensor] = []
+    stop_logits: list[Tensor] = []
+    stop_forced: list[bool] = []
     completion_logits: list[Tensor] | None = [] if policy.completion_predictor_enabled else None
     route_switches: list[bool] = []
     routing_margins: list[float] = []
@@ -264,6 +270,8 @@ def _replay_chunk(
         stop_probabilities.append(
             torch.sigmoid(out.stop_logit.detach()) if num_ordinary > 0 else out.stop_logit.new_ones(())
         )
+        stop_logits.append(out.stop_logit)
+        stop_forced.append(num_ordinary == 0)
 
         query_probability = None
         final_logits = out.base_logits
@@ -360,6 +368,8 @@ def _replay_chunk(
         conditional_action_entropies=torch.stack(conditional_entropies),
         query_entropies=torch.stack(query_entropies) if query_entropies else None,
         stop_probabilities=torch.stack(stop_probabilities),
+        stop_logits=torch.stack(stop_logits),
+        stop_forced=torch.tensor(stop_forced, dtype=torch.bool, device=device),
         completion_logits=torch.stack(completion_logits) if completion_logits else None,
         route_switches=route_switches,
         routing_margins=routing_margins,
@@ -372,6 +382,21 @@ def _replay_chunk(
             if information_gain_logits is not None else None
         ),
     )
+
+
+def stop_supervision_loss(stop_logits: Tensor, completed: Tensor, forced: Tensor) -> tuple[Tensor, int]:
+    """``(mean(-log sigma(s)) over completed, non-forced decision states, count)``.
+
+    Only states whose decision-time label says the objective is complete
+    contribute (target FINISH); incomplete states contribute nothing -- no
+    "never FINISH" target -- and a forced FINISH (no ordinary action) has no
+    stop decision to supervise. 0 (with count 0) for a minibatch without such
+    a state."""
+    mask = completed.bool() & ~forced.bool()
+    count = int(mask.sum())
+    if count == 0:
+        return stop_logits.new_zeros(()), 0
+    return -F.logsigmoid(stop_logits[mask]).mean(), count
 
 
 def completion_positive_class_weight(labels: Tensor, mask: Tensor, config: CompletionPredictorConfig) -> float:
@@ -736,6 +761,7 @@ def ppo_update(
     old_log_probs_parts, advantages_parts, returns_parts, old_values_parts = [], [], [], []
     new_log_probs_parts, new_values_parts, action_entropy_parts = [], [], []
     stop_entropy_parts, conditional_entropy_parts, stop_probability_parts = [], [], []
+    stop_logit_parts, stop_forced_parts = [], []
     query_entropy_parts: list[Tensor] = []
     completion_logit_parts: list[Tensor] = []
     information_gain_logit_parts: list[Tensor] = []
@@ -760,6 +786,8 @@ def ppo_update(
         stop_entropy_parts.append(replay.stop_entropies)
         conditional_entropy_parts.append(replay.conditional_action_entropies)
         stop_probability_parts.append(replay.stop_probabilities)
+        stop_logit_parts.append(replay.stop_logits)
+        stop_forced_parts.append(replay.stop_forced)
         if replay.query_entropies is not None:
             query_entropy_parts.append(replay.query_entropies)
         if replay.completion_logits is not None:
@@ -820,6 +848,21 @@ def ppo_update(
     value_loss = 0.5 * torch.max(value_loss_unclipped, value_loss_clipped).mean()
 
     action_entropy = action_entropies.mean()
+    # Entropy bonus. Without stop_entropy_coefficient this is exactly
+    # action_entropy_coefficient * mean(H_stop + (1 - p_stop) H(pi_action));
+    # with it, the two parts of that same decomposition get their own weights.
+    stop_entropies = torch.cat(stop_entropy_parts)
+    stop_entropy_coefficient = (
+        ppo_config.action_entropy_coefficient if ppo_config.stop_entropy_coefficient is None
+        else ppo_config.stop_entropy_coefficient
+    )
+    if ppo_config.stop_entropy_coefficient is None:
+        entropy_bonus = ppo_config.action_entropy_coefficient * action_entropy
+    else:
+        entropy_bonus = (
+            ppo_config.action_entropy_coefficient * (action_entropies - stop_entropies).mean()
+            + stop_entropy_coefficient * stop_entropies.mean()
+        )
     query_entropy = torch.cat(query_entropy_parts).mean() if query_entropy_parts else torch.zeros((), device=device)
 
     # Auxiliary completion supervision: decision-time simulator labels (the
@@ -855,11 +898,23 @@ def ppo_update(
         _assert_finite("information_gain_logits", information_gain_logits)
         information_gain_term = information_gain_loss(information_gain_logits, information_gain_labels)
 
+    # Completion-aware stopping supervision (policy.stop_head.supervision):
+    # decision-time labels as targets only, completed states only.
+    stop_supervision = policy.stop_supervision_config
+    stop_supervision_term = torch.zeros((), device=device)
+    stop_supervision_states = None
+    if stop_supervision.enabled:
+        stop_supervision_term, stop_supervision_states = stop_supervision_loss(
+            torch.cat(stop_logit_parts), completion_labels > 0.5, torch.cat(stop_forced_parts)
+        )
+        _assert_finite("stop_supervision_loss", stop_supervision_term)
+
     loss = (
         actor_loss
         + ppo_config.value_coefficient * value_loss
-        - ppo_config.action_entropy_coefficient * action_entropy
+        - entropy_bonus
         - ppo_config.query_entropy_coefficient * query_entropy
+        + (stop_supervision.loss_coefficient * stop_supervision_term if stop_supervision.enabled else 0.0)
         + completion_config.loss_coefficient * completion_loss
         + (policy.information_gain_config.loss_coefficient * information_gain_term
            if policy.information_gain_enabled else 0.0)
@@ -915,7 +970,10 @@ def ppo_update(
         "fraction_ratio_above_clip": fraction_ratio_above_clip,
     }
     stop_probabilities = torch.cat(stop_probability_parts)
-    metrics["stop_entropy"] = torch.cat(stop_entropy_parts).mean().item()
+    metrics["stop_entropy"] = stop_entropies.mean().item()
+    metrics["stop_entropy_coefficient"] = stop_entropy_coefficient
+    metrics["stop_supervision_loss"] = stop_supervision_term.item() if stop_supervision.enabled else None
+    metrics["stop_supervision_states"] = stop_supervision_states
     metrics["conditional_action_entropy"] = torch.cat(conditional_entropy_parts).mean().item()
     metrics.update(stop_probability_metrics(stop_probabilities, completion_labels))
     positives = int(completion_labels.sum().item())

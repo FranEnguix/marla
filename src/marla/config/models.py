@@ -294,6 +294,13 @@ class PPOConfig(MarlaBaseModel):
     # are only reached on CONTINUE (see marla.learning.decision).
     query_entropy_coefficient: float = Field(ge=0)
     action_entropy_coefficient: float = Field(ge=0)
+    # Optional separate weight of the stop decision's entropy H(stop) (the
+    # default None keeps action_entropy_coefficient for it, i.e. exactly the
+    # objective above). Set, the bonus is
+    #   stop_entropy_coefficient * H(stop) + action_entropy_coefficient * (1 - p_stop) * H(pi_action),
+    # so the stop head's pull towards p_stop = 0.5 can be weakened (or
+    # removed with 0) without changing the ordinary-action exploration bonus.
+    stop_entropy_coefficient: float | None = Field(default=None, ge=0)
     max_grad_norm: float = Field(gt=0)
     optimizer: OptimizerConfig
     # Experimental (spec: the State-N critic-calibration collapse
@@ -378,12 +385,27 @@ class CompletionPredictorConfig(MarlaBaseModel):
         return self
 
 
+class StopSupervisionConfig(MarlaBaseModel):
+    """Optional completion-aware stopping supervision: an auxiliary loss
+    ``loss_coefficient * mean(-log sigma(s_t))`` over the decision states of
+    a minibatch whose decision-time simulator label says the objective is
+    complete (``objective_satisfied_before_action``) and where CONTINUE was
+    possible. The label is a training target only, never a policy input;
+    incomplete states get no "never FINISH" target, so PPO alone decides
+    whether ending an incomplete mission can be worth it; FINISH is never
+    forced."""
+
+    enabled: bool = False
+    loss_coefficient: float = Field(default=0.1, ge=0)
+
+
 class StopHeadConfig(MarlaBaseModel):
     """The PPO-trained FINISH/CONTINUE head. ``initial_stop_probability`` sets
     its output bias at initialization (logit of this value), so an untrained
     policy explores instead of stopping on half of its decisions."""
 
     initial_stop_probability: float = Field(default=0.05, gt=0, lt=1)
+    supervision: StopSupervisionConfig = Field(default_factory=StopSupervisionConfig)
 
 
 class ActionEvidenceConfig(MarlaBaseModel):

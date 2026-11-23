@@ -58,6 +58,8 @@ class EvaluationRunResult:
     # budget started and that was then discarded below).
     rng_scheme: str | None = None
     rng_agent_seed: int | None = None
+    # GREEDY only: the deterministic FINISH threshold used (0.5 = MARLA's rule).
+    stop_threshold: float | None = None
     rng_draws: dict[str, int] | None = None
 
     def evaluation_metadata(self) -> dict:
@@ -73,6 +75,7 @@ class EvaluationRunResult:
             "rng_draws": dict(self.rng_draws) if self.rng_draws is not None else None,
             "consultation_enabled": self.consultation_enabled,
             "scenario": self.scenario,
+            "stop_threshold": self.stop_threshold,
         }
 
 
@@ -155,6 +158,7 @@ async def evaluate_checkpoint(
     advisory_cache_path: Path | None = None,
     run_id: str | None = None,
     policy_mode: EvaluationPolicyMode | str = EvaluationPolicyMode.GREEDY,
+    stop_threshold: float | None = None,
 ) -> EvaluationRunResult:
     """Evaluate ``run_dir``'s checkpoint (or ``policy_override``, for a
     scaffold that was never trained) on ``num_episodes`` episodes starting
@@ -173,8 +177,15 @@ async def evaluate_checkpoint(
     both modes: NO_QUERY/ALWAYS_QUERY force the query decision,
     BETA_ZERO/BETA_ONE change the final logits that are then argmaxed or
     sampled, and PLAN_MAKER_ONLY always selects by Plan Maker argmax.
+
+    ``stop_threshold`` (GREEDY only; None = MARLA's 0.5): the deterministic
+    FINISH rule ``p_stop >= stop_threshold``, for threshold calibration on
+    validation realizations without changing any weight. It never looks at
+    the simulator's completion state.
     """
     mode = EvaluationPolicyMode(policy_mode)
+    if stop_threshold is not None and mode is not EvaluationPolicyMode.GREEDY:
+        raise ValueError("stop_threshold applies to GREEDY evaluation only")
     config = load_run_config(run_dir)
     resolved_device = resolve_device(device)
     consultation_enabled = config.consultation.mode == "learned"
@@ -228,6 +239,7 @@ async def evaluate_checkpoint(
         overrides=overrides,
         evaluation_sampler=sampler,
         consultation_options=ConsultationOptions.from_config(config.consultation),
+        deterministic_stop_threshold=stop_threshold,
     )
     with torch.no_grad():
         records, summaries = await collector.collect(num_episodes * adapter.max_episode_steps)
@@ -255,4 +267,5 @@ async def evaluate_checkpoint(
         rng_scheme=EVALUATION_RNG_SCHEME if sampler is not None else None,
         rng_agent_seed=sampler.agent_seed if sampler is not None else None,
         rng_draws=dict(sampler.draws) if sampler is not None else None,
+        stop_threshold=(0.5 if stop_threshold is None else stop_threshold) if mode is EvaluationPolicyMode.GREEDY else None,
     )
