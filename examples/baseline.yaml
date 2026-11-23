@@ -169,6 +169,13 @@ policy:
     enabled: false
   action_history:
     enabled: false
+  # Reconnaissance support (requires action_evidence): information-gap
+  # features and an auxiliary predictor of whether an action reveals new
+  # visible information, supervised on observed outcomes and fed (detached)
+  # to the ordinary-action scorer. Never forces or rewards a scan.
+  information_gain:
+    enabled: false
+    loss_coefficient: 0.1
 
 consultation:
   # disabled: no Gatekeeper, no Plan Maker may be configured below (both

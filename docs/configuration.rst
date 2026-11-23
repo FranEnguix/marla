@@ -510,6 +510,32 @@ policy
   checkpoints; a mismatch is rejected on load (a checkpoint saved before
   they existed loads as both disabled). The evidence/history metrics in
   ``decisions.csv``/``rollouts.csv`` are recorded whichever is enabled.
+- ``information_gain`` (reconnaissance support, requires
+  ``action_evidence``; :mod:`marla.learning.information_gain`):
+
+  - ``enabled`` (bool, default ``false``).
+  - ``loss_coefficient`` (float >= 0, default ``0.1``): weight of the
+    auxiliary BCE in the PPO loss.
+
+  Adds two inputs to the ordinary-action scorer. (1) Information-gap
+  features ``u_t(a)``, host-level and observation-only: how many of the
+  target's exploit/privesc candidates still have an unknown prerequisite,
+  how many of those exploits were never tried this episode, and whether
+  some candidate is already fully confirmed (a scan is then moot). (2) An
+  auxiliary predictor ``f_info(z_t, e(a), x_t(a))`` of whether executing
+  ``a`` changes the visible observation, trained on the observed outcome of
+  the executed action (pre-action inputs, post-action label; a scan that
+  reveals nothing useful still counts as information, so this is not task
+  progress) and fed to the scorer detached, through a zero-initialized
+  ``W_x`` column. The predictor's own initialization runs in a forked RNG,
+  so enabling it changes neither any other weight nor the sampled initial
+  trajectory. Nothing forces, rewards or masks a scan; the reward, critic,
+  completion predictor and stop head are unchanged. Motivation and
+  evaluation: ``research/comparisons/marla_architecture_improvements``.
+  Recorded in checkpoints (``architecture_features``); a mismatch is
+  rejected on load. ``decisions.csv`` gains ``predicted_information_gain``
+  (the selected action's estimate) and ``updates.csv`` the predictor's
+  loss, accuracy, Brier score and label rate.
 
 consultation
 ~~~~~~~~~~~~

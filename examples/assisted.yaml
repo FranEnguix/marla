@@ -147,6 +147,9 @@ policy:
     enabled: false
   action_history:
     enabled: false
+  information_gain:  # see baseline.yaml (requires action_evidence)
+    enabled: false
+    loss_coefficient: 0.1
 
 consultation:
   # learned: requires exactly one `gatekeeper:` and one `agents[]` entry

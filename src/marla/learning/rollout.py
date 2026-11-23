@@ -260,6 +260,11 @@ class StepRecord:
     # training-buffer-only/replay-reuse contract as compatibility_features.
     evidence_features: torch.Tensor | None = None
     history_features: torch.Tensor | None = None
+    # (N, INFORMATION_GAP_FEATURE_DIM) when policy.information_gain is on
+    # (same contract), else None; and the predictor's collection-time
+    # estimate for the selected action (metric only; None for FINISH).
+    information_gap_features: torch.Tensor | None = None
+    predicted_information_gain: float | None = None
     # Metric-only summaries: the selected action's pre-action evidence/history
     # and its observable outcome (None for FINISH, which runs no action).
     selected_action_context: SelectedActionContext | None = None
@@ -597,9 +602,15 @@ class RolloutCollector:
             # episode's past outcomes only; stored verbatim on the record.
             evidence_matrix = self._action_memory.evidence_matrix(legal_actions, facts_by_target, state)
             history_matrix = self._action_memory.history_matrix(legal_actions, facts_by_target, self._episode_steps)
+            information_gap_matrix = (
+                self._action_memory.information_gap_matrix(legal_actions, facts_by_target)
+                if self._policy.information_gain_enabled else None
+            )
             step_out = self._policy.step(
                 graph_obs, legal_actions, rstate, compatibility_matrix, visible_progress,
-                action_context=self._policy.select_action_context(evidence_matrix, history_matrix),
+                action_context=self._policy.select_action_context(
+                    evidence_matrix, history_matrix, information_gap_matrix
+                ),
             )
 
             decision = await self._decide(legal_actions, step_out, state)
@@ -674,6 +685,11 @@ class RolloutCollector:
                 visible_progress=visible_progress,
                 evidence_features=evidence_matrix,
                 history_features=history_matrix,
+                information_gap_features=information_gap_matrix,
+                predicted_information_gain=(
+                    float(torch.sigmoid(step_out.information_gain_logits[action_index].detach()))
+                    if step_out.information_gain_logits is not None and not selected.is_finish else None
+                ),
                 selected_action_context=selected_action_context,
                 observed_outcome=observed_outcome,
                 graph_data=graph_obs.data,
@@ -1147,6 +1163,8 @@ class RolloutCollector:
         next_action_context = self._policy.select_action_context(
             self._action_memory.evidence_matrix(next_legal, next_facts, next_state),
             self._action_memory.history_matrix(next_legal, next_facts, self._episode_steps + 1),
+            self._action_memory.information_gap_matrix(next_legal, next_facts)
+            if self._policy.information_gain_enabled else None,
         )
         with torch.no_grad():
             probe = self._policy.step(

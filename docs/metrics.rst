@@ -232,6 +232,9 @@ partial observability, not necessarily about attack competence.
     ``consulted_subnet_probability_before_discouragement``, the consulted
     subnet's conditional (ordinary-action) probability mass with and without
     the discouragement term -- their difference is the mass shifted away.
+    ``predicted_information_gain`` (``policy.information_gain`` only, ``null``
+    otherwise and for FINISH): the auxiliary predictor's collection-time
+    estimate that the selected action changes the visible observation.
 
     **Subnet-scoped consultation** (``null`` whenever ``queried`` is
     false -- nothing was consulted, not a missing measurement):

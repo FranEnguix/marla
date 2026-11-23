@@ -43,7 +43,7 @@ from torch import Tensor, nn
 from torch_geometric.utils import softmax as scatter_softmax
 
 from marla.config.models import PolicyConfig
-from marla.environment.action_context import EVIDENCE_FEATURE_DIM, HISTORY_FEATURE_DIM
+from marla.environment.action_context import EVIDENCE_FEATURE_DIM, HISTORY_FEATURE_DIM, INFORMATION_GAP_FEATURE_DIM
 from marla.environment.actions import ActionDescriptor, count_ordinary_actions
 from marla.environment.graph import NODE_FEATURE_DIM, GraphObservation
 from marla.environment.visible_facts import visible_progress_dim
@@ -62,6 +62,7 @@ from marla.learning.advice import (
 from marla.learning.base_scorer import BaseActionScorer
 from marla.learning.critic import Critic
 from marla.learning.graph_encoder import GraphEncoder
+from marla.learning.information_gain import InformationGainHead
 from marla.learning.query_gate import QueryGate
 from marla.learning.recurrent_core import RecurrentCore
 
@@ -89,6 +90,9 @@ class PolicyStepOutput:
     # Scalar tensor, logit of the completion prediction; None when the
     # completion predictor is disabled.
     completion_logit: Tensor | None
+    # (K,) information-gain logits of the ordinary actions (with gradient,
+    # for the auxiliary loss); None when policy.information_gain is off.
+    information_gain_logits: Tensor | None = None
 
     @property
     def num_ordinary_actions(self) -> int:
@@ -130,8 +134,15 @@ class RecurrentPolicy(nn.Module):
         # history, D: both) -- see select_action_context.
         self.action_evidence_enabled = policy_config.action_evidence.enabled
         self.action_history_enabled = policy_config.action_history.enabled
-        self.action_context_dim = (EVIDENCE_FEATURE_DIM if self.action_evidence_enabled else 0) + (
-            HISTORY_FEATURE_DIM if self.action_history_enabled else 0
+        # Reconnaissance support: information-gap features join the scorer
+        # context, and the information-gain predictor's detached estimate is
+        # one more scorer input (marla.learning.information_gain).
+        self.information_gain_enabled = policy_config.information_gain.enabled
+        self.information_gain_config = policy_config.information_gain
+        self.action_context_dim = (
+            (EVIDENCE_FEATURE_DIM if self.action_evidence_enabled else 0)
+            + (HISTORY_FEATURE_DIM if self.action_history_enabled else 0)
+            + (INFORMATION_GAP_FEATURE_DIM if self.information_gain_enabled else 0)
         )
 
         self.graph_encoder = GraphEncoder(node_feature_dim, ge_cfg.hidden_size, ge_cfg.layers)
@@ -152,9 +163,13 @@ class RecurrentPolicy(nn.Module):
             recurrent_hidden_size=rc_cfg.hidden_size,
             action_hidden_size=ae_cfg.hidden_size,
             scorer_hidden_size=rc_cfg.hidden_size,
-            action_context_size=self.action_context_dim,
+            action_context_size=self.action_context_dim + (1 if self.information_gain_enabled else 0),
         )
         self.critic = Critic(rc_cfg.hidden_size)
+        if self.information_gain_enabled:
+            self.information_gain_head = InformationGainHead(
+                rc_cfg.hidden_size, ae_cfg.hidden_size, self.action_context_dim
+            )
 
         # Completion predictor + stop head (shared by baseline and assisted).
         # Training-time settings (loss coefficient, class weighting) are kept
@@ -180,6 +195,11 @@ class RecurrentPolicy(nn.Module):
             self.trust_head = TrustHead(recurrent_hidden_size=rc_cfg.hidden_size)
             self.advice_scale = AdviceScale()
 
+    def architecture_features(self) -> dict[str, bool]:
+        """Optional components that change parameter shapes, recorded in and
+        checked against every checkpoint (see marla.learning.checkpoint)."""
+        return {"information_gain": self.information_gain_enabled}
+
     @property
     def device(self) -> torch.device:
         return next(self.parameters()).device
@@ -197,21 +217,24 @@ class RecurrentPolicy(nn.Module):
         ).squeeze(0)
         return RecurrentState(z=z, previous_action_embedding=previous_action_embedding)
 
-    def select_action_context(self, evidence: Tensor | None, history: Tensor | None) -> Tensor | None:
+    def select_action_context(
+        self, evidence: Tensor | None, history: Tensor | None, information_gap: Tensor | None = None
+    ) -> Tensor | None:
         """The scorer's per-action context for this policy's ablation: the
-        enabled blocks of the stored evidence/history matrices, concatenated
-        (evidence first), or ``None`` when neither is enabled. Used by
-        rollout collection and PPO replay alike, so both feed the scorer the
-        identical tensor for a stored transition."""
+        enabled blocks of the stored evidence/history/information-gap
+        matrices, concatenated (in that order), or ``None`` when none is
+        enabled. Used by rollout collection and PPO replay alike, so both
+        feed the scorer the identical tensor for a stored transition."""
         parts = []
         for enabled, block, name in (
             (self.action_evidence_enabled, evidence, "evidence"),
             (self.action_history_enabled, history, "history"),
+            (self.information_gain_enabled, information_gap, "information_gap"),
         ):
             if not enabled:
                 continue
             if block is None:
-                raise ValueError(f"policy.action_{name} is enabled but no {name} features were provided")
+                raise ValueError(f"policy {name} features are enabled but none were provided")
             parts.append(block)
         if not parts:
             return None
@@ -275,14 +298,22 @@ class RecurrentPolicy(nn.Module):
         ).squeeze(0)
 
         ordinary_embeddings = action_embeddings[:num_ordinary]
+        information_gain_logits = None
         if num_ordinary > 0:
             action_to_sample = torch.zeros(num_ordinary, dtype=torch.long, device=device)
             ordinary_context = action_context[:num_ordinary].to(device) if action_context is not None else None
-            base_logits = self.base_scorer(z.unsqueeze(0), ordinary_embeddings, action_to_sample, ordinary_context)
+            scorer_context = ordinary_context
+            if self.information_gain_enabled:
+                information_gain_logits = self.information_gain_head(z, ordinary_embeddings, ordinary_context)
+                predicted = torch.sigmoid(information_gain_logits).detach().unsqueeze(-1)
+                scorer_context = torch.cat([ordinary_context, predicted], dim=-1)
+            base_logits = self.base_scorer(z.unsqueeze(0), ordinary_embeddings, action_to_sample, scorer_context)
             base_probs = scatter_softmax(base_logits, action_to_sample)
         else:
             base_logits = z.new_zeros(0)
             base_probs = z.new_zeros(0)
+            if self.information_gain_enabled:
+                information_gain_logits = z.new_zeros(0)
         value = self.critic(z.unsqueeze(0)).squeeze(0)
         completion_logit, stop_logit = self.stop_logits(z)
 
@@ -294,6 +325,7 @@ class RecurrentPolicy(nn.Module):
             value=value,
             stop_logit=stop_logit,
             completion_logit=completion_logit,
+            information_gain_logits=information_gain_logits,
         )
 
     def stop_logits(self, z: Tensor) -> tuple[Tensor | None, Tensor]:

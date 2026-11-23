@@ -1,0 +1,108 @@
+# Reconnaissance diagnostic: scanning pays off in expectation.
+#
+# Three DMZ hosts, all reachable from the internet at step 0, each a
+# sensitive target with probability 0.5 (MARLA regenerates a realization
+# without any sensitive target). Every host draws its OS (linux | windows)
+# and, NASimEmu's skewed draw, usually one or two of the four services of
+# that OS; each service has exactly one exploit, and every exploit grants
+# ROOT directly, so no privilege escalation is needed.
+#
+# Economics (NASimEmu charges cost / 10 per action): an exploit costs 3,
+# a scan 1. Blind exploitation that never repeats an attempt needs on average
+# (8 + 1) / (k + 1) attempts for k working exploits out of 8 (about 3.6
+# per host here, ~1.1 reward), a service scan followed by a matching exploit
+# 2 actions (0.4 reward), an OS scan halves the blind search. Two exploits
+# succeed with probability 0.8, so a matching exploit can still fail.
+subnets: [3]
+address_space_bounds: (5, 10)
+topology: [[ 1, 1],
+           [ 1, 1]]
+subnet_labels:
+  1: DMZ
+sensitive_hosts:
+  1: 0.5
+os:
+  - linux
+  - windows
+services:
+  - 21_linux_proftpd
+  - 80_linux_drupal
+  - 80_linux_phpwiki
+  - 22_linux_openssh
+  - 9200_windows_elasticsearch
+  - 80_windows_wp_ninja
+  - 445_windows_smb
+  - 3389_windows_rdp
+  - 3306_any_mysql
+sensitive_services:
+  - 3306_any_mysql
+processes:
+  - ~
+exploits:
+  e_proftpd:
+    service: 21_linux_proftpd
+    os: linux
+    prob: 1.0
+    cost: 3
+    access: root
+  e_drupal:
+    service: 80_linux_drupal
+    os: linux
+    prob: 0.8
+    cost: 3
+    access: root
+  e_phpwiki:
+    service: 80_linux_phpwiki
+    os: linux
+    prob: 1.0
+    cost: 3
+    access: root
+  e_openssh:
+    service: 22_linux_openssh
+    os: linux
+    prob: 1.0
+    cost: 3
+    access: root
+  e_elasticsearch:
+    service: 9200_windows_elasticsearch
+    os: windows
+    prob: 1.0
+    cost: 3
+    access: root
+  e_wp_ninja:
+    service: 80_windows_wp_ninja
+    os: windows
+    prob: 0.8
+    cost: 3
+    access: root
+  e_smb:
+    service: 445_windows_smb
+    os: windows
+    prob: 1.0
+    cost: 3
+    access: root
+  e_rdp:
+    service: 3389_windows_rdp
+    os: windows
+    prob: 1.0
+    cost: 3
+    access: root
+privilege_escalation:
+  pe_kernel:
+    process: ~
+    os: linux
+    prob: 1.0
+    cost: 1
+    access: root
+  pe_windows:
+    process: ~
+    os: windows
+    prob: 1.0
+    cost: 1
+    access: root
+service_scan_cost: 1
+os_scan_cost: 1
+subnet_scan_cost: 1
+process_scan_cost: 1
+host_configurations: _random
+firewall: _subnets

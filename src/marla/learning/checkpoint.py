@@ -209,6 +209,10 @@ class CheckpointMetadata:
     # and is treated as both disabled.
     action_evidence_enabled: bool | None = None
     action_history_enabled: bool | None = None
+    # Optional architecture components that change parameter shapes
+    # (RecurrentPolicy.architecture_features(), e.g. information_gain);
+    # checked on every load, a missing entry counts as disabled.
+    architecture_features: dict | None = None
 
 
 def save_checkpoint(
@@ -266,6 +270,7 @@ def save_checkpoint(
             "completion_predictor_enabled": policy.completion_predictor_enabled,
             "action_evidence_enabled": policy.action_evidence_enabled,
             "action_history_enabled": policy.action_history_enabled,
+            "architecture_features": policy.architecture_features(),
         },
         path,
     )
@@ -297,6 +302,7 @@ def peek_checkpoint_metadata(path: str | Path) -> CheckpointMetadata:
         completion_predictor_enabled=data.get("completion_predictor_enabled"),
         action_evidence_enabled=data.get("action_evidence_enabled"),
         action_history_enabled=data.get("action_history_enabled"),
+        architecture_features=data.get("architecture_features"),
     )
 
 
@@ -380,6 +386,20 @@ def load_checkpoint(
             "(policy.action_evidence/action_history.enabled). They change the ordinary-action scorer's input "
             "width, so the two are not weight-compatible. Load with a matching policy configuration instead."
         )
+    saved_features = data.get("architecture_features") or {}
+    current_features = policy.architecture_features()
+    mismatched = sorted(
+        name for name in set(saved_features) | set(current_features)
+        if bool(saved_features.get(name, False)) != bool(current_features.get(name, False))
+    )
+    if mismatched:
+        raise PolicyRepresentationMismatchError(
+            f"Checkpoint {path} and the policy being loaded into differ in optional architecture component(s) "
+            + ", ".join(f"{name} (checkpoint {bool(saved_features.get(name, False))}, policy "
+                        f"{bool(current_features.get(name, False))})" for name in mismatched)
+            + ". They change parameter shapes, so the two are not weight-compatible; load with a matching "
+            "policy configuration (a checkpoint saved before these components existed has none of them)."
+        )
 
     # MARLA_FULL-only (spec invariant 11/12): a PPO_ONLY policy
     # (consultation_enabled=False) never builds or uses TrustHead/advice
@@ -451,4 +471,5 @@ def load_checkpoint(
         completion_predictor_enabled=data.get("completion_predictor_enabled"),
         action_evidence_enabled=saved_evidence,
         action_history_enabled=saved_history,
+        architecture_features=saved_features,
     )

@@ -408,6 +408,21 @@ class ActionHistoryConfig(MarlaBaseModel):
     enabled: bool = False
 
 
+class InformationGainConfig(MarlaBaseModel):
+    """Reconnaissance support (see :mod:`marla.learning.information_gain`):
+    information-gap features ``u_t(a)`` (host-level counts of still-unknown
+    and untried exploit prerequisites) and an auxiliary per-action predictor
+    of whether executing the action changes the visible observation,
+    supervised on the executed action's observed outcome (BCE weighted by
+    ``loss_coefficient``) and fed, detached, to the ordinary-action scorer.
+    Requires ``action_evidence`` (the prerequisite states it builds on).
+    Never forces, rewards or masks a scan; stop head, critic, completion
+    predictor and reward are unchanged."""
+
+    enabled: bool = False
+    loss_coefficient: float = Field(default=0.1, ge=0)
+
+
 class PolicyConfig(MarlaBaseModel):
     algorithm: Literal["recurrent_ppo"] = "recurrent_ppo"
     graph_encoder: GraphEncoderConfig
@@ -420,6 +435,13 @@ class PolicyConfig(MarlaBaseModel):
     # hierarchical architecture; config_hash omits a disabled block.
     action_evidence: ActionEvidenceConfig = Field(default_factory=ActionEvidenceConfig)
     action_history: ActionHistoryConfig = Field(default_factory=ActionHistoryConfig)
+    information_gain: InformationGainConfig = Field(default_factory=InformationGainConfig)
+
+    @model_validator(mode="after")
+    def _information_gain_requires_evidence(self) -> "PolicyConfig":
+        if self.information_gain.enabled and not self.action_evidence.enabled:
+            raise ValueError("policy.information_gain.enabled requires policy.action_evidence.enabled")
+        return self
 
 
 class ConsultationActionHistoryConfig(MarlaBaseModel):

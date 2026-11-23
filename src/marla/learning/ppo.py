@@ -33,6 +33,7 @@ from torch import Tensor
 from marla.config.models import CompletionPredictorConfig, PPOConfig
 from marla.environment.consultation_scope import compute_routing_margin, select_consulted_subnet
 from marla.environment.graph import GraphObservation
+from marla.learning.information_gain import information_gain_loss, information_gain_metrics
 from marla.learning.decision import (
     compute_final_decision,
     compute_hierarchical_entropy,
@@ -187,13 +188,20 @@ class ReplayOutputs:
     # candidate). Empty for a policy built with consultation_enabled=False.
     route_switches: list[bool]
     routing_margins: list[float]
+    # policy.information_gain: the predictor's logit (with gradient) for the
+    # action executed at every non-FINISH record, and its observed label
+    # (the action changed the visible observation); None when disabled.
+    information_gain_logits: Tensor | None = None
+    information_gain_labels: Tensor | None = None
 
 
 def stored_action_context(policy: RecurrentPolicy, record: StepRecord, device: torch.device) -> Tensor | None:
     """The scorer's evidence/history context for a stored transition: the
     record's collection-time matrices, never recomputed (the episode memory
     and simulator state they came from are gone by replay time)."""
-    context = policy.select_action_context(record.evidence_features, record.history_features)
+    context = policy.select_action_context(
+        record.evidence_features, record.history_features, record.information_gap_features
+    )
     return context.to(device) if context is not None else None
 
 
@@ -224,6 +232,8 @@ def _replay_chunk(
     completion_logits: list[Tensor] | None = [] if policy.completion_predictor_enabled else None
     route_switches: list[bool] = []
     routing_margins: list[float] = []
+    information_gain_logits: list[Tensor] | None = [] if policy.information_gain_enabled else None
+    information_gain_labels: list[float] = []
 
     for record in chunk.records:
         graph_obs = GraphObservation(data=record.graph_data.to(device), node_key_to_index=record.node_key_to_index)
@@ -243,6 +253,12 @@ def _replay_chunk(
         )
         num_ordinary = out.num_ordinary_actions
         new_values.append(out.value)
+        if information_gain_logits is not None and not record.stop_selected:
+            # Pre-action inputs, post-action label: the executed action's
+            # observed outcome (never hidden state).
+            assert record.observed_outcome is not None
+            information_gain_logits.append(out.information_gain_logits[record.selected_action_index])
+            information_gain_labels.append(float(record.observed_outcome.productive))
         if completion_logits is not None:
             completion_logits.append(out.completion_logit)
         stop_probabilities.append(
@@ -344,6 +360,14 @@ def _replay_chunk(
         completion_logits=torch.stack(completion_logits) if completion_logits else None,
         route_switches=route_switches,
         routing_margins=routing_margins,
+        information_gain_logits=(
+            (torch.stack(information_gain_logits) if information_gain_logits else torch.zeros(0, device=device))
+            if information_gain_logits is not None else None
+        ),
+        information_gain_labels=(
+            torch.tensor(information_gain_labels, dtype=torch.float32, device=device)
+            if information_gain_logits is not None else None
+        ),
     )
 
 
@@ -711,6 +735,8 @@ def ppo_update(
     stop_entropy_parts, conditional_entropy_parts, stop_probability_parts = [], [], []
     query_entropy_parts: list[Tensor] = []
     completion_logit_parts: list[Tensor] = []
+    information_gain_logit_parts: list[Tensor] = []
+    information_gain_label_parts: list[Tensor] = []
     all_records: list[StepRecord] = []
     all_route_switches: list[bool] = []
     all_routing_margins: list[float] = []
@@ -735,6 +761,9 @@ def ppo_update(
             query_entropy_parts.append(replay.query_entropies)
         if replay.completion_logits is not None:
             completion_logit_parts.append(replay.completion_logits)
+        if replay.information_gain_logits is not None:
+            information_gain_logit_parts.append(replay.information_gain_logits)
+            information_gain_label_parts.append(replay.information_gain_labels)
         all_records.extend(chunk.records)
         all_route_switches.extend(replay.route_switches)
         all_routing_margins.extend(replay.routing_margins)
@@ -810,12 +839,27 @@ def ppo_update(
             completion_logits, completion_labels, completion_mask, positive_class_weight
         )
 
+    # Auxiliary information-gain supervision (policy.information_gain):
+    # BCE of the executed actions' predicted information gain against their
+    # observed outcomes. Trains the predictor (and, like the completion
+    # loss, the shared representation); the scorer only sees its detached
+    # output, so PPO's own objective is unchanged.
+    information_gain_term = torch.zeros((), device=device)
+    information_gain_logits = information_gain_labels = None
+    if policy.information_gain_enabled:
+        information_gain_logits = torch.cat(information_gain_logit_parts)
+        information_gain_labels = torch.cat(information_gain_label_parts)
+        _assert_finite("information_gain_logits", information_gain_logits)
+        information_gain_term = information_gain_loss(information_gain_logits, information_gain_labels)
+
     loss = (
         actor_loss
         + ppo_config.value_coefficient * value_loss
         - ppo_config.action_entropy_coefficient * action_entropy
         - ppo_config.query_entropy_coefficient * query_entropy
         + completion_config.loss_coefficient * completion_loss
+        + (policy.information_gain_config.loss_coefficient * information_gain_term
+           if policy.information_gain_enabled else 0.0)
     )
     _assert_finite("loss", loss)
 
@@ -883,6 +927,14 @@ def ppo_update(
         metrics["completion_prediction_loss"] = None
         metrics["completion_positive_class_weight"] = None
         metrics.update(completion_prediction_metrics(completion_labels.new_zeros(0), completion_labels.new_zeros(0)))
+    if information_gain_logits is not None:
+        metrics["information_gain_loss"] = information_gain_term.item()
+        metrics["information_gain_samples"] = int(information_gain_logits.numel())
+        metrics.update(information_gain_metrics(torch.sigmoid(information_gain_logits.detach()), information_gain_labels))
+    else:
+        metrics["information_gain_loss"] = None
+        metrics["information_gain_samples"] = None
+        metrics.update(information_gain_metrics(torch.zeros(0), torch.zeros(0)))
     metrics.update(_tensor_stats("ratio", ratio.detach()))
     metrics.update(_tensor_stats("advantage", raw_advantages, suffix="_raw"))
     metrics.update(_tensor_stats("advantage", normalized_advantages, suffix="_normalized"))

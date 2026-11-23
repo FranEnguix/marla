@@ -114,6 +114,18 @@ EVIDENCE_FEATURE_DIM = 10
 HISTORY_FEATURE_DIM = 12
 _COUNT_CAP = 4
 
+# Information-gap features u_t(a) (policy.information_gain), one row per
+# action, host-level: how much a scan of the action's target could still
+# resolve, and whether doing so is moot. Zeros for targetless actions.
+#
+#  0  host_unknown_requirement_count   -- the target's exploit/privesc candidates with a still-unknown
+#                                         prerequisite, min(n, 8) / 8
+#  1  host_untried_unknown_exploits    -- of those, exploits never attempted this episode, min(n, 8) / 8
+#  2  host_confirmed_option_available  -- some exploit/privesc on the target has every prerequisite
+#                                         confirmed and has not failed unproductively since
+INFORMATION_GAP_FEATURE_DIM = 3
+_GAP_COUNT_CAP = 8
+
 _REQUIREMENT_ACTION_TYPES = frozenset({"exploit", "privilege_escalation"})
 _SCAN_INFORMATION = {"service_scan": "services", "os_scan": "os", "process_scan": "processes"}
 
@@ -412,6 +424,43 @@ class EpisodeActionMemory:
             rows.append(row)
         if not rows:
             return torch.zeros((0, EVIDENCE_FEATURE_DIM), dtype=torch.float32)
+        return torch.tensor(rows, dtype=torch.float32)
+
+    # --- information gap (policy.information_gain) -------------------------------------------------------
+
+    def information_gap_matrix(
+        self, descriptors: list[ActionDescriptor], facts_by_target: dict[str, VisibleHostFacts]
+    ) -> Tensor:
+        """``(len(descriptors), INFORMATION_GAP_FEATURE_DIM)``: the same host-level
+        row for every action against a host (see the feature table above);
+        computed from the visible prerequisites and this episode's own attempts."""
+        per_host: dict[str, list[float]] = {}
+        for d in descriptors:
+            if d.target_key is None or d.target_key not in facts_by_target:
+                continue
+            states = self.prerequisite_states(d, facts_by_target[d.target_key])
+            if not states:
+                continue
+            counts = per_host.setdefault(d.target_key, [0.0, 0.0, 0.0])
+            history = self._history.get(d.action_id)
+            if PrerequisiteState.UNKNOWN in states.values():
+                counts[0] += 1
+                if d.action_type == "exploit" and (history is None or history.attempts == 0):
+                    counts[1] += 1
+            elif all(state == PrerequisiteState.CONFIRMED for state in states.values()):
+                failed_unproductively = history is not None and not history.last_productive and history.attempts > 0
+                if not failed_unproductively:
+                    counts[2] = 1.0
+        rows = []
+        for d in descriptors:
+            counts = per_host.get(d.target_key) if d.target_key is not None else None
+            if counts is None:
+                rows.append([0.0] * INFORMATION_GAP_FEATURE_DIM)
+            else:
+                rows.append([min(counts[0], _GAP_COUNT_CAP) / _GAP_COUNT_CAP,
+                             min(counts[1], _GAP_COUNT_CAP) / _GAP_COUNT_CAP, counts[2]])
+        if not rows:
+            return torch.zeros((0, INFORMATION_GAP_FEATURE_DIM), dtype=torch.float32)
         return torch.tensor(rows, dtype=torch.float32)
 
     # --- history -----------------------------------------------------------------------------------------

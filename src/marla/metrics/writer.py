@@ -115,7 +115,7 @@ _DECISIONS_FIELDS = [
     "plan_maker_top_action_id", "selected_action_plan_maker_rank", "beta", "alpha",
     "advice_changed_top_action",
     "plan_maker_input_tokens", "plan_maker_output_tokens", "plan_maker_total_tokens", "plan_maker_reasoning_tokens",
-    "plan_maker_history_length",
+    "plan_maker_history_length", "predicted_information_gain",
     "plan_maker_subnet_discouragement", "subnet_discouragement_applied",
     "consulted_subnet_probability", "consulted_subnet_probability_before_discouragement",
     # Subnet-scoped consultation (spec sections 2-23): consultation_scope/
@@ -389,6 +389,10 @@ _UPDATES_FIELDS = [
     "completion_label_positive_count", "completion_label_negative_count", "completion_label_positive_fraction",
     "completion_probability", "completion_prediction_accuracy", "completion_prediction_precision",
     "completion_prediction_recall", "completion_prediction_brier",
+    # policy.information_gain: auxiliary predictor of whether the executed
+    # action changed the visible observation (null when disabled).
+    "information_gain_loss", "information_gain_samples", "information_gain_accuracy", "information_gain_brier",
+    "information_gain_label_rate", "information_gain_mean_prediction",
     # State-N-conditioned per-minibatch diagnostics (no-visible-target-
     # FINISH collapse investigation, spec sections 26-28). "real_sample_count"
     # names this exactly (this minibatch's true timestep count -- no
@@ -632,6 +636,7 @@ def _decision_row(record: StepRecord, advantage: float, return_target: float) ->
         "plan_maker_total_tokens": record.plan_maker_total_tokens,
         "plan_maker_reasoning_tokens": record.plan_maker_reasoning_tokens,
         "plan_maker_history_length": record.plan_maker_history_length,
+        "predicted_information_gain": record.predicted_information_gain,
         "plan_maker_subnet_discouragement": record.plan_maker_subnet_discouragement,
         "subnet_discouragement_applied": record.subnet_discouragement_applied,
         "consulted_subnet_probability": record.consulted_subnet_probability,
