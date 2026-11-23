@@ -70,6 +70,8 @@ class CachedAdvisoryResponse:
     input_tokens: int | None
     output_tokens: int | None
     total_tokens: int | None
+    # Only for requests that asked for one (schema 1.6); older cache files lack it.
+    subnet_discouragement: float | None = None
 
 
 class AdvisoryCache:

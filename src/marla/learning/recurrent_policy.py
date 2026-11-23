@@ -51,6 +51,7 @@ from marla.learning.action_encoder import ActionEncoder
 from marla.learning.advice import (
     AdvisedOutput,
     AdviceScale,
+    subnet_discouragement_shift,
     TrustHead,
     clip_and_logit,
     compute_advice_summary,
@@ -106,12 +107,17 @@ class RecurrentPolicy(nn.Module):
         policy_config: PolicyConfig,
         node_feature_dim: int = NODE_FEATURE_DIM,
         consultation_enabled: bool = False,
+        subnet_discouragement_strength: float = 0.0,
     ):
+        """``subnet_discouragement_strength``: lambda of the advisory subnet
+        discouragement (``consultation.subnet_discouragement``); 0 disables it.
+        Kept on the policy so collection and PPO replay use the same value."""
         super().__init__()
         ge_cfg = policy_config.graph_encoder
         ae_cfg = policy_config.action_encoder
         rc_cfg = policy_config.recurrent
         self.consultation_enabled = consultation_enabled
+        self.subnet_discouragement_strength = float(subnet_discouragement_strength)
         # Architecture-ablation flags (spec: v2/v3-target/v3-full) -- read
         # once at construction time and exposed here so rollout collection
         # (which has no other access to policy_config) can assemble the
@@ -307,7 +313,8 @@ class RecurrentPolicy(nn.Module):
         return completion_logit, stop_logit
 
     def apply_advice(
-        self, z: Tensor, base_logits: Tensor, confidence_local: Tensor, consulted_indices: Tensor
+        self, z: Tensor, base_logits: Tensor, confidence_local: Tensor, consulted_indices: Tensor,
+        subnet_discouragement: Tensor | None = None,
     ) -> AdvisedOutput:
         """Sparse, subnet-scoped advice residual (subnet-scoped consultation spec, section 10).
 
@@ -336,6 +343,17 @@ class RecurrentPolicy(nn.Module):
         ``consulted_indices`` covers the full action range and this
         reduces exactly to the previous dense computation (single-subnet
         equivalence, spec section 17).
+
+        ``subnet_discouragement`` (the Plan Maker's ``d_t`` in [0, 1], or None)
+        adds a separate soft negative adjustment on the consulted subnet,
+        scaled by the same learned trust factor:
+
+            L'_a = L_a + beta * alpha * u_a - 1[a in S] * beta * lambda * d_t
+
+        with lambda = ``subnet_discouragement_strength``. It changes only the
+        consulted subnet's ordinary actions, never masks one, and is skipped
+        when S holds every ordinary action (see
+        :func:`marla.learning.advice.subnet_discouragement_shift`).
         """
         if not self.consultation_enabled:
             raise RuntimeError("apply_advice() called on a policy built with consultation_enabled=False")
@@ -352,8 +370,18 @@ class RecurrentPolicy(nn.Module):
         sparse_residual = base_logits.new_zeros(base_logits.shape)
         sparse_residual[consulted_indices] = normalized_local
         final_logits = base_logits + beta * alpha * sparse_residual
+        shift = subnet_discouragement_shift(
+            base_logits.shape[0], consulted_indices,
+            subnet_discouragement.to(base_logits.dtype) if subnet_discouragement is not None else None,
+            self.subnet_discouragement_strength,
+        )
+        if shift is not None:
+            final_logits = final_logits - beta * shift
 
-        return AdvisedOutput(final_logits=final_logits, beta=beta, alpha=alpha, normalized_advice=sparse_residual)
+        return AdvisedOutput(
+            final_logits=final_logits, beta=beta, alpha=alpha, normalized_advice=sparse_residual,
+            discouragement_shift=shift,
+        )
 
     def advance_recurrent_state(
         self,

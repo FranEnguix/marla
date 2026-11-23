@@ -437,6 +437,19 @@ class ConsultationActionHistoryConfig(MarlaBaseModel):
     other_subnets: Literal["summary", "omit"] = "summary"
 
 
+class SubnetDiscouragementConfig(MarlaBaseModel):
+    """Soft advisory discouragement of the consulted subnet: the Plan Maker
+    also returns ``subnet_discouragement`` d in [0, 1] (a strength, not a
+    calibrated probability), applied as
+    ``L'_a = L_a + beta*alpha*u_a - 1[a in S] * beta * strength * d`` to the
+    consulted subnet S's ordinary-action logits only (see
+    ``RecurrentPolicy.apply_advice``). No mask, no change to FINISH, the
+    stop head, the reward or the consultation cost."""
+
+    enabled: bool = False
+    strength: float = Field(default=2.0, ge=0)
+
+
 class ConsultationConfig(MarlaBaseModel):
     mode: Literal["disabled", "learned"]
     cost: float = 0.0
@@ -444,12 +457,19 @@ class ConsultationConfig(MarlaBaseModel):
     # Disabled (the default) sends requests exactly as before; config_hash
     # omits a disabled block.
     action_history: ConsultationActionHistoryConfig = Field(default_factory=ConsultationActionHistoryConfig)
+    subnet_discouragement: SubnetDiscouragementConfig = Field(default_factory=SubnetDiscouragementConfig)
 
     @model_validator(mode="after")
     def _history_requires_consultation(self) -> "ConsultationConfig":
         if self.mode == "disabled" and self.action_history.enabled:
             raise ValueError("consultation.action_history.enabled requires consultation.mode: learned")
+        if self.mode == "disabled" and self.subnet_discouragement.enabled:
+            raise ValueError("consultation.subnet_discouragement.enabled requires consultation.mode: learned")
         return self
+
+    def effective_subnet_discouragement_strength(self) -> float:
+        """lambda as the policy applies it: 0 when the feature is off."""
+        return self.subnet_discouragement.strength if self.subnet_discouragement.enabled else 0.0
 
     @model_validator(mode="after")
     def _learned_requires_fields(self) -> "ConsultationConfig":

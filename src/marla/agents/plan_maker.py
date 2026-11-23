@@ -30,7 +30,7 @@ from marla.messaging.parsers import MessageValidationError, parse_json_body, par
 from marla.messaging.schemas import MESSAGE_SCHEMA_VERSION, AdvisoryRequestPayload, MessageMetadata, MessageType
 from marla.models.plan_maker_backend import BackendResponse, PlanMakerBackend
 from marla.models.prompt import build_correction_prompt, build_prompt, prompt_version_for
-from marla.models.response_parser import coerce_scores, extract_json_object
+from marla.models.response_parser import parse_advice
 
 logger = logging.getLogger(__name__)
 
@@ -63,13 +63,15 @@ class AdvisoryRequestHandler(CyclicBehaviour):
             retrieved, request.objective, request.observation, request.candidate_actions,
             request.consulted_subnet, request.global_candidate_action_count,
             recent_actions=request.recent_actions,
+            request_subnet_discouragement=request.request_subnet_discouragement,
         )
-        prompt_version = prompt_version_for(request.recent_actions)
+        prompt_version = prompt_version_for(request.recent_actions, request.request_subnet_discouragement)
+        discouragement = request.request_subnet_discouragement
 
-        agent.pending_prompts[request.request_id] = (prompt, legal_action_ids, prompt_version)
+        agent.pending_prompts[request.request_id] = (prompt, legal_action_ids, prompt_version, discouragement)
         await agent.generate_and_respond(
             self, request.run_id, request.request_id, prompt, [rule.id for rule in retrieved], legal_action_ids,
-            prompt_version,
+            prompt_version, discouragement,
         )
 
 
@@ -96,7 +98,7 @@ class CorrectionRequestHandler(CyclicBehaviour):
             logger.warning("No stored prompt for correction request_id=%s", metadata.request_id)
             return
         record_message_handled(metadata)
-        original_prompt, legal_action_ids, prompt_version = stored
+        original_prompt, legal_action_ids, prompt_version, discouragement = stored
         legal_action_ids = body.get("legal_action_ids", legal_action_ids)
 
         corrected_prompt = build_correction_prompt(
@@ -104,9 +106,11 @@ class CorrectionRequestHandler(CyclicBehaviour):
             reason=body.get("reason", ""),
             detail=body.get("detail", ""),
             legal_action_ids=legal_action_ids,
+            request_subnet_discouragement=discouragement,
         )
         await agent.generate_and_respond(
-            self, agent.run_id, metadata.request_id, corrected_prompt, [], legal_action_ids, prompt_version
+            self, agent.run_id, metadata.request_id, corrected_prompt, [], legal_action_ids, prompt_version,
+            discouragement,
         )
 
 
@@ -140,8 +144,8 @@ class PlanMakerAgent(Agent):
         self.debug_dir = debug_dir
         self._debug_sequence = itertools.count(1)
 
-        # request_id -> (prompt, legal action IDs, prompt version), for corrections.
-        self.pending_prompts: dict[str, tuple[str, list[str], str]] = {}
+        # request_id -> (prompt, legal action IDs, prompt version, discouragement requested), for corrections.
+        self.pending_prompts: dict[str, tuple[str, list[str], str, bool]] = {}
         self.failure: Exception | None = None
 
     async def setup(self) -> None:
@@ -176,6 +180,7 @@ class PlanMakerAgent(Agent):
         retrieved_rule_ids: list[str],
         legal_action_ids: list[str],
         prompt_version: str,
+        request_subnet_discouragement: bool = False,
     ) -> None:
         logger.info("Plan Maker: generating response for request_id=%s (prompt: %d chars)...", request_id, len(prompt))
         try:
@@ -195,8 +200,7 @@ class PlanMakerAgent(Agent):
 
         self._write_debug_files(request_id, prompt, response.raw_text)
 
-        raw_scores = extract_json_object(response.raw_text) or {}
-        scores = coerce_scores(raw_scores)
+        scores, discouragement = parse_advice(response.raw_text, request_subnet_discouragement)
 
         payload = {
             "schema_version": MESSAGE_SCHEMA_VERSION,
@@ -213,6 +217,8 @@ class PlanMakerAgent(Agent):
             "total_tokens": response.total_tokens,
             "reasoning_tokens": response.reasoning_tokens,
         }
+        if discouragement is not None:
+            payload["subnet_discouragement"] = discouragement
         metadata = MessageMetadata(
             performative="inform",
             message_type=MessageType.ADVISORY_RESPONSE,

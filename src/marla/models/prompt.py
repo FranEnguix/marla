@@ -28,11 +28,34 @@ PROMPT_VERSION = "nasimemu-plan-maker-v4-hierarchical-stop"
 # contains them (prompt_version_for); a request without them gets exactly the
 # PROMPT_VERSION prompt, byte for byte.
 HISTORY_PROMPT_SUFFIX = "+history-v1"
+DISCOURAGEMENT_PROMPT_SUFFIX = "+subnet-discouragement-v1"
 
 
-def prompt_version_for(recent_actions: list | None) -> str:
+def prompt_version_for(recent_actions: list | None, request_subnet_discouragement: bool = False) -> str:
     """The version tag of the prompt actually built for a request."""
-    return PROMPT_VERSION + (HISTORY_PROMPT_SUFFIX if recent_actions is not None else "")
+    return (
+        PROMPT_VERSION
+        + (HISTORY_PROMPT_SUFFIX if recent_actions is not None else "")
+        + (DISCOURAGEMENT_PROMPT_SUFFIX if request_subnet_discouragement else "")
+    )
+
+
+_DISCOURAGEMENT_SECTION = """
+
+SUBNET DISCOURAGEMENT
+Also say how strongly you DISCOURAGE continuing to act in the consulted
+subnet {subnet} at all, as "subnet_discouragement" in [0,1]: 0 = keep working
+here, 1 = this subnet looks unproductive right now, the agent should act
+elsewhere in the network. It is a strength, not a calibrated probability, and
+it only matters when actions in other subnets exist. So instead of a bare
+mapping, return strict JSON of exactly this form, and no explanatory text:
+{{"scores": {{<action ID>: <confidence>, ...}}, "subnet_discouragement": <value>}}"""
+
+
+def render_discouragement_section(request_subnet_discouragement: bool, consulted_subnet: int | None) -> str:
+    if not request_subnet_discouragement:
+        return ""
+    return _DISCOURAGEMENT_SECTION.format(subnet=consulted_subnet)
 
 
 _HISTORY_SECTION = """
@@ -123,7 +146,7 @@ its target over one that isn't. Assign an independent confidence in the inclusiv
 every supplied action ID, exactly once. Scores are not required to sum to
 one. Do not add or omit action IDs, and do not invent or reference any
 action ID not listed in CONSULTED CANDIDATE ACTIONS. Return strict JSON
-mapping each action ID to its confidence score, and no explanatory text."""
+mapping each action ID to its confidence score, and no explanatory text.{discouragement_section}"""
 
 
 def describe_finish_reward(spec: FinishRewardSpec | None) -> str:
@@ -151,9 +174,11 @@ def build_prompt(
     consulted_subnet: int | None,
     global_candidate_action_count: int,
     recent_actions: list | None = None,
+    request_subnet_discouragement: bool = False,
 ) -> str:
     """``recent_actions``: the request's scoped action history (None: no
-    history section at all). ``observation`` is already the SCOPED ``{global_progress, local_hosts}``
+    history section at all). ``request_subnet_discouragement``: also ask for
+    a ``subnet_discouragement`` value, in the structured response form. ``observation`` is already the SCOPED ``{global_progress, local_hosts}``
     dict (see ``marla.environment.consultation_scope.build_scoped_observation``)
     -- this function only renders it, it never filters/scopes anything
     itself, so the SPADE path and DirectConsultant can never disagree
@@ -175,10 +200,14 @@ def build_prompt(
         global_candidate_action_count=global_candidate_action_count,
         finish_reward_description=describe_finish_reward(objective.finish_reward),
         history_section=render_history_section(recent_actions),
+        discouragement_section=render_discouragement_section(request_subnet_discouragement, consulted_subnet),
     )
 
 
-def build_correction_prompt(original_prompt: str, reason: str, detail: str, legal_action_ids: list[str]) -> str:
+def build_correction_prompt(
+    original_prompt: str, reason: str, detail: str, legal_action_ids: list[str],
+    request_subnet_discouragement: bool = False,
+) -> str:
     # Ending on a bare JSON array of IDs invites a small model to echo that
     # array back verbatim instead of transforming it into a scored mapping
     # (observed in practice with Qwen2.5-0.5B-Instruct) -- an explicit
@@ -186,6 +215,18 @@ def build_correction_prompt(original_prompt: str, reason: str, detail: str, lega
     # last (not the array), corrects this far more reliably.
     example_id = legal_action_ids[0] if legal_action_ids else "example_action_id"
     example_mapping = json.dumps({example_id: 0.5})
+    if request_subnet_discouragement:
+        example = json.dumps({"scores": {example_id: 0.5}, "subnet_discouragement": 0.0})
+        return (
+            f"{original_prompt}\n\n"
+            f"Your previous response was rejected: {reason} ({detail}).\n"
+            f"These are the action IDs you must score, exactly, no more and no fewer: "
+            f"{json.dumps(legal_action_ids)}.\n"
+            "Respond with ONLY a JSON object with two keys: \"scores\", mapping each of those action IDs "
+            "to a confidence score in [0,1], and \"subnet_discouragement\", a number in [0,1], for "
+            f"example: {example}\n"
+            "Do not return a JSON array of action IDs -- return the scored mapping."
+        )
     return (
         f"{original_prompt}\n\n"
         f"Your previous response was rejected: {reason} ({detail}).\n"

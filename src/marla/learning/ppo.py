@@ -280,6 +280,7 @@ def _replay_chunk(
 
             plan_maker_confidence = None
             consulted_indices_tensor = None
+            discouragement = None
             if record.sampled_query and record.plan_maker_validation_status == "accepted":
                 assert record.plan_maker_scores_in_action_order is not None
                 assert record.consulted_action_indices is not None
@@ -295,9 +296,17 @@ def _replay_chunk(
                 consulted_indices_tensor = torch.tensor(
                     record.consulted_action_indices, dtype=torch.long, device=device
                 )
+                # The stored subnet discouragement of that response (external
+                # advisory context, exactly like the scores); lambda comes
+                # from the policy itself, so it cannot differ from collection.
+                if record.plan_maker_subnet_discouragement is not None:
+                    discouragement = torch.tensor(
+                        record.plan_maker_subnet_discouragement, dtype=torch.float32, device=device
+                    )
 
             final_logits = compute_final_decision(
-                policy, out, record.sampled_query, plan_maker_confidence, consulted_indices_tensor
+                policy, out, record.sampled_query, plan_maker_confidence, consulted_indices_tensor,
+                subnet_discouragement=discouragement,
             ).final_logits
 
         if record.stop_selected:

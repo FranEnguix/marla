@@ -129,3 +129,25 @@ class AdvisedOutput:
     beta: Tensor
     alpha: Tensor
     normalized_advice: Tensor
+    # lambda * d_t on the consulted subnet's ordinary actions, 0 elsewhere
+    # (before the trust factor): final = base + beta * (alpha * advice -
+    # discouragement_shift). None when no discouragement was given or it
+    # could not move probability (every ordinary action in that subnet).
+    discouragement_shift: Tensor | None = None
+
+
+def subnet_discouragement_shift(
+    num_ordinary_actions: int, consulted_indices: Tensor, discouragement: Tensor | None, strength: float
+) -> Tensor | None:
+    """``lambda * d_t * 1[a in S]`` over the ordinary actions, or None.
+
+    Subtracting the same amount from EVERY ordinary logit leaves the softmax
+    unchanged, so when the consulted subnet S holds every ordinary action
+    there is nothing to shift probability to: no shift is built at all
+    (nothing is invented, FINISH is untouched). It is likewise None for a
+    missing discouragement or a zero strength."""
+    if discouragement is None or strength == 0.0 or consulted_indices.numel() >= num_ordinary_actions:
+        return None
+    shift = discouragement.new_zeros(num_ordinary_actions)
+    shift[consulted_indices] = strength * discouragement
+    return shift

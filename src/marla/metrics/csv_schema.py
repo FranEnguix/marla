@@ -52,6 +52,8 @@ DECISIONS_NULLABLE_BOOLEAN_COLUMNS: tuple[str, ...] = (
     # None unless a query was actually sampled this decision (assisted
     # variant only; always None for baseline/PPO_ONLY).
     "advice_changed_top_action",
+    # None unless an accepted response carried a subnet discouragement.
+    "subnet_discouragement_applied",
     # The central case this module exists for: None means "no sensitive
     # target is currently visible", which is a different state from
     # "visible and not all rooted" (False) -- see

@@ -49,6 +49,8 @@ class PendingRequest:
     expected_agent_alias: str
     legal_action_ids: tuple[str, ...]
     schema_revision_count: int = 0
+    # The request asked for a subnet_discouragement value (schema 1.6).
+    expects_subnet_discouragement: bool = False
 
 
 class AdvisoryRequestBehaviour(CyclicBehaviour):
@@ -81,6 +83,7 @@ class AdvisoryRequestBehaviour(CyclicBehaviour):
             environment_step=request.step,
             expected_agent_alias=agent.plan_maker_alias,
             legal_action_ids=tuple(a.action_id for a in request.candidate_actions),
+            expects_subnet_discouragement=request.request_subnet_discouragement,
         )
 
         forward_metadata = MessageMetadata(
@@ -125,7 +128,8 @@ class AdvisoryResponseBehaviour(CyclicBehaviour):
         else:
             try:
                 response = validate_advisory_response_body(
-                    body, agent.run_id, pending.request_id, set(pending.legal_action_ids)
+                    body, agent.run_id, pending.request_id, set(pending.legal_action_ids),
+                    expect_subnet_discouragement=pending.expects_subnet_discouragement,
                 )
                 error = None
             except AdvisoryValidationError as exc:
@@ -203,6 +207,7 @@ class AdvisoryResponseBehaviour(CyclicBehaviour):
             "reason": error.reason,
             "detail": error.detail,
             "legal_action_ids": list(pending.legal_action_ids),
+            "request_subnet_discouragement": pending.expects_subnet_discouragement,
         }
         await self.send(build_message(agent.plan_maker_jid, metadata, payload=payload))
 

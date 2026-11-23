@@ -33,7 +33,7 @@ from marla.messaging.schemas import (
 )
 from marla.models.plan_maker_backend import BackendResponse, PlanMakerBackend
 from marla.models.prompt import build_correction_prompt, build_prompt, prompt_version_for
-from marla.models.response_parser import coerce_scores, extract_json_object
+from marla.models.response_parser import parse_advice
 
 
 class DirectConsultant:
@@ -80,6 +80,7 @@ class DirectConsultant:
         consulted_subnet: int | None,
         global_candidate_action_count: int,
         recent_actions: list[dict[str, Any]] | None = None,
+        request_subnet_discouragement: bool = False,
     ) -> ConsultationResult:
         """Matches ``learning.rollout.ConsultFn``'s signature. ``legal_actions``
         here is already the CONSULTED (scoped) subset and ``observation`` is
@@ -96,7 +97,7 @@ class DirectConsultant:
             [AdvisoryActionHistoryEntry.model_validate(entry) for entry in recent_actions]
             if recent_actions is not None else None
         )
-        prompt_version = prompt_version_for(history)
+        prompt_version = prompt_version_for(history, request_subnet_discouragement)
         cache_key = compute_cache_key(
             observation=observation,
             legal_action_ids=legal_action_ids,
@@ -119,6 +120,7 @@ class DirectConsultant:
                     input_tokens=cached.input_tokens,
                     output_tokens=cached.output_tokens,
                     total_tokens=cached.total_tokens,
+                    subnet_discouragement=cached.subnet_discouragement,
                 )
         self.cache_misses += 1
 
@@ -130,13 +132,13 @@ class DirectConsultant:
         retrieved = retrieve_rules(self._knowledge_base, observation, legal_action_type_set)
         prompt = build_prompt(
             retrieved, self._objective, observation, advisory_actions, consulted_subnet, global_candidate_action_count,
-            recent_actions=history,
+            recent_actions=history, request_subnet_discouragement=request_subnet_discouragement,
         )
         expected_action_ids = set(legal_action_ids)
 
         request_id = new_id("request")
         result = await self._run_correction_loop(
-            prompt, legal_action_ids, expected_action_ids, request_id, prompt_version
+            prompt, legal_action_ids, expected_action_ids, request_id, prompt_version, request_subnet_discouragement
         )
 
         if self._cache is not None:
@@ -149,13 +151,14 @@ class DirectConsultant:
                     input_tokens=result.input_tokens,
                     output_tokens=result.output_tokens,
                     total_tokens=result.total_tokens,
+                    subnet_discouragement=result.subnet_discouragement,
                 ),
             )
         return result
 
     async def _run_correction_loop(
         self, prompt: str, legal_action_ids: list[str], expected_action_ids: set[str], request_id: str,
-        prompt_version: str,
+        prompt_version: str, request_subnet_discouragement: bool = False,
     ) -> ConsultationResult:
         """Mirrors agents/gatekeeper.py: 1 initial attempt + up to
         max_schema_revisions corrections before reporting schema_rejected."""
@@ -170,8 +173,7 @@ class DirectConsultant:
                 response = BackendResponse(raw_text="", latency_ms=0.0)
             total_latency_ms += response.latency_ms or (time.monotonic() - start) * 1000
 
-            raw_scores = extract_json_object(response.raw_text) or {}
-            scores = coerce_scores(raw_scores)
+            scores, discouragement = parse_advice(response.raw_text, request_subnet_discouragement)
             body = {
                 "schema_version": MESSAGE_SCHEMA_VERSION,
                 "run_id": self._run_id,
@@ -187,9 +189,12 @@ class DirectConsultant:
                 "total_tokens": response.total_tokens,
                 "reasoning_tokens": response.reasoning_tokens,
             }
+            if discouragement is not None:
+                body["subnet_discouragement"] = discouragement
             try:
                 validated = validate_advisory_response_body(
-                    body, self._run_id, request_id, expected_action_ids
+                    body, self._run_id, request_id, expected_action_ids,
+                    expect_subnet_discouragement=request_subnet_discouragement,
                 )
                 return ConsultationResult(
                     status="accepted",
@@ -200,9 +205,13 @@ class DirectConsultant:
                     output_tokens=response.output_tokens,
                     total_tokens=response.total_tokens,
                     reasoning_tokens=response.reasoning_tokens,
+                    subnet_discouragement=validated.subnet_discouragement,
                 )
             except AdvisoryValidationError as exc:
-                current_prompt = build_correction_prompt(prompt, exc.reason, exc.detail, legal_action_ids)
+                current_prompt = build_correction_prompt(
+                    prompt, exc.reason, exc.detail, legal_action_ids,
+                    request_subnet_discouragement=request_subnet_discouragement,
+                )
 
         return ConsultationResult(
             status="schema_rejected", scores=None, request_id=request_id, latency_ms=total_latency_ms

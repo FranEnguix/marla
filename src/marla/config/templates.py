@@ -182,6 +182,10 @@ consultation:
   action_history:
     enabled: false
     max_actions: 12
+  # Soft "stop working in this subnet" advice (off by default).
+  subnet_discouragement:
+    enabled: false
+    strength: 2.0
 
 rl_orchestrator:
   alias: rl_orchestrator

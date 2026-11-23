@@ -177,6 +177,13 @@ consultation:
     enabled: false
     max_actions: 12
     other_subnets: summary  # summary | omit
+  # Let the Plan Maker also return subnet_discouragement in [0,1] ("stop
+  # working in this subnet"), applied as a soft, trust-scaled negative shift
+  # of the consulted subnet's ordinary-action logits (strength = lambda).
+  # Never a mask, never touches FINISH. Off by default.
+  subnet_discouragement:
+    enabled: false
+    strength: 2.0
 
 rl_orchestrator:
   alias: rl_orchestrator

@@ -165,6 +165,9 @@ class FinalDecision:
     beta: Tensor | None  # None only when not queried at all
     alpha: Tensor | None
     normalized_advice: Tensor | None
+    # lambda * d_t on the consulted subnet (see AdvisedOutput); None without
+    # an applicable subnet discouragement.
+    discouragement_shift: Tensor | None = None
 
 
 def compute_final_decision(
@@ -173,6 +176,7 @@ def compute_final_decision(
     sampled_query: bool,
     plan_maker_confidence: Tensor | None,
     consulted_indices: Tensor | None = None,
+    subnet_discouragement: Tensor | None = None,
 ) -> FinalDecision:
     """Base logits, or the sparse advised residual adjustment when queried and accepted.
 
@@ -183,6 +187,10 @@ def compute_final_decision(
     never the full action vector, so there is no longer a "confidence
     covers every action" case to fall back to.
 
+    ``subnet_discouragement``: the Plan Maker's stored ``d_t`` for this
+    consultation (accepted advice only), applied by
+    :meth:`RecurrentPolicy.apply_advice`.
+
     Rejected advice forces beta=0 (spec section 15), which makes the
     resulting distribution numerically identical to the base policy while
     still reporting a real (if unused) alpha for metrics. No sparse
@@ -191,12 +199,18 @@ def compute_final_decision(
     """
     if sampled_query and plan_maker_confidence is not None:
         assert consulted_indices is not None, "consulted_indices is required whenever plan_maker_confidence is given"
-        advised = policy.apply_advice(step_output.z, step_output.base_logits, plan_maker_confidence, consulted_indices)
+        # Passed only when present, so a policy without discouragement sees
+        # exactly the earlier call.
+        extra = {"subnet_discouragement": subnet_discouragement} if subnet_discouragement is not None else {}
+        advised = policy.apply_advice(
+            step_output.z, step_output.base_logits, plan_maker_confidence, consulted_indices, **extra
+        )
         return FinalDecision(
             final_logits=advised.final_logits,
             beta=advised.beta,
             alpha=advised.alpha,
             normalized_advice=advised.normalized_advice,
+            discouragement_shift=advised.discouragement_shift,
         )
 
     if sampled_query:  # queried but rejected (schema_rejected)

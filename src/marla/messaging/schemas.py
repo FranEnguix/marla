@@ -30,7 +30,8 @@ from marla.config.models import (
 # 1.3: FinishRewardSpec reduced to the two per-target coefficients; candidate_actions never include FINISH.
 # 1.4: AdvisoryResponsePayload.reasoning_tokens (thinking-mode Plan Makers).
 # 1.5: AdvisoryRequestPayload.recent_actions (the agent's recent executed actions; None = not sent).
-MESSAGE_SCHEMA_VERSION = "1.5"
+# 1.6: AdvisoryRequestPayload.request_subnet_discouragement / AdvisoryResponsePayload.subnet_discouragement.
+MESSAGE_SCHEMA_VERSION = "1.6"
 
 
 class MessageType(str, Enum):
@@ -184,6 +185,9 @@ class AdvisoryRequestPayload(BaseModel):
     # consultation.action_history is disabled -- the prompt is then exactly
     # the history-free one.
     recent_actions: list[AdvisoryActionHistoryEntry] | None = None
+    # Ask the Plan Maker for a subnet_discouragement value (schema 1.6); the
+    # Gatekeeper then requires one, and rejects one that was not asked for.
+    request_subnet_discouragement: bool = False
 
 
 class AdvisoryResponsePayload(BaseModel):
@@ -205,6 +209,21 @@ class AdvisoryResponsePayload(BaseModel):
     total_tokens: int | None = None
     # Thinking mode only: generated tokens spent on reasoning (included in output_tokens).
     reasoning_tokens: int | None = None
+    # Strength in [0, 1] with which the Plan Maker discourages continuing in
+    # the consulted subnet (not a calibrated probability); present exactly
+    # when the request asked for it.
+    subnet_discouragement: float | None = None
+
+    @field_validator("subnet_discouragement", mode="before")
+    @classmethod
+    def _discouragement_in_unit_interval(cls, value):
+        if value is None:
+            return value
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"subnet_discouragement must be numeric, got {type(value).__name__}")
+        if not (0.0 <= float(value) <= 1.0):
+            raise ValueError(f"subnet_discouragement out of [0,1]: {value}")
+        return float(value)
 
     @field_validator("scores")
     @classmethod

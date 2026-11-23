@@ -561,6 +561,33 @@ consultation
   never share a response. This is independent of
   ``policy.action_history`` (the policy's own history features); both read
   the same per-stream episode memory.
+- ``subnet_discouragement`` (requires ``mode: learned``): a soft,
+  advisory "stop working in this subnet" signal.
+
+  - ``enabled`` (bool, default ``false``): ``false`` leaves requests,
+    responses and the policy exactly as before.
+  - ``strength`` (float >= 0, default ``2.0``): lambda below.
+
+  The request carries ``request_subnet_discouragement: true`` (message
+  schema 1.6) and the prompt asks for the structured response
+  ``{"scores": {...}, "subnet_discouragement": d}`` with d in [0, 1] -- a
+  strength of discouragement, not a calibrated probability (prompt version
+  suffix ``+subnet-discouragement-v1``). The Gatekeeper rejects a response
+  without the value (``missing_subnet_discouragement``), with one that was
+  not requested (``unexpected_subnet_discouragement``) or with one outside
+  [0, 1] (``invalid_schema``), and the correction prompt shows the expected
+  form. An accepted value enters the policy as
+  ``L'_a = L_a + beta*alpha*u_a - 1[a in S]*beta*lambda*d`` on the consulted
+  subnet S only (see :doc:`architecture`, step 7); it is skipped when S holds
+  every ordinary action. It never changes FINISH, the stop head, the reward
+  or the consultation cost, and it is stored with the rollout so PPO replays
+  the exact distribution of collection without re-querying the Plan Maker.
+  decisions.csv records ``plan_maker_subnet_discouragement``,
+  ``subnet_discouragement_applied`` and the consulted subnet's conditional
+  probability with and without it (``consulted_subnet_probability``,
+  ``consulted_subnet_probability_before_discouragement``). The strength is
+  an experimental setting; its effect on learning is studied in
+  ``research/comparisons/marla_architecture_improvements``.
 
 Agent identities
 ~~~~~~~~~~~~~~~~

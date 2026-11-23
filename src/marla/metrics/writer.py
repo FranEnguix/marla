@@ -116,6 +116,8 @@ _DECISIONS_FIELDS = [
     "advice_changed_top_action",
     "plan_maker_input_tokens", "plan_maker_output_tokens", "plan_maker_total_tokens", "plan_maker_reasoning_tokens",
     "plan_maker_history_length",
+    "plan_maker_subnet_discouragement", "subnet_discouragement_applied",
+    "consulted_subnet_probability", "consulted_subnet_probability_before_discouragement",
     # Subnet-scoped consultation (spec sections 2-23): consultation_scope/
     # consulted_subnet/consulted_candidate_action_count/
     # consultation_action_reduction_ratio are None on a non-queried
@@ -630,6 +632,10 @@ def _decision_row(record: StepRecord, advantage: float, return_target: float) ->
         "plan_maker_total_tokens": record.plan_maker_total_tokens,
         "plan_maker_reasoning_tokens": record.plan_maker_reasoning_tokens,
         "plan_maker_history_length": record.plan_maker_history_length,
+        "plan_maker_subnet_discouragement": record.plan_maker_subnet_discouragement,
+        "subnet_discouragement_applied": record.subnet_discouragement_applied,
+        "consulted_subnet_probability": record.consulted_subnet_probability,
+        "consulted_subnet_probability_before_discouragement": record.consulted_subnet_probability_before_discouragement,
         # Subnet-scoped consultation (spec section 23) -- consultation_scope
         # is a fixed literal ("subnet_scoped") rather than a boolean/enum
         # column of its own values, kept for forward-compatible filtering

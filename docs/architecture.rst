@@ -193,6 +193,25 @@ Every environment step in the assisted variant is a *compound decision*
    select an action in a different subnet than the one it consulted about
    (the Plan Maker supplies local evidence, never a hard mask).
 
+   With ``consultation.subnet_discouragement`` enabled the Plan Maker also
+   returns ``subnet_discouragement`` d in [0, 1] -- how strongly it
+   discourages continuing in the consulted subnet S -- and the final logits
+   become
+
+   .. math::
+
+      L'_a = L_a + \beta_t \alpha u_a - \mathbf{1}[a \in S]\, \beta_t \lambda d_t
+
+   with lambda = ``consultation.subnet_discouragement.strength`` and the same
+   learned trust beta_t (so its gradient includes the discouragement term).
+   It is a soft shift of the consulted subnet's ordinary-action logits only:
+   other subnets' logits, FINISH (the stop head), the reward and the
+   consultation cost are unchanged, and nothing is masked. When S holds every
+   ordinary action, subtracting the same amount from every logit would leave
+   the softmax unchanged, so no shift is applied (``subnet_discouragement_applied``
+   is false) -- nothing is invented to move probability to. The stored d_t is
+   replayed verbatim by PPO, like the scores.
+
 Every one of these fields -- whether this step was queried, the request/response
 IDs, response latency, beta/alpha, whether accepting the advice actually
 changed the top-ranked action, the consulted subnet and its action-count

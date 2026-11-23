@@ -129,11 +129,17 @@ def build_policy(
         torch.manual_seed(seed)
     if checkpoint_path is not None:
         with torch.random.fork_rng(devices=[]):
-            policy = RecurrentPolicy(config.policy, consultation_enabled=consultation_enabled)
+            policy = RecurrentPolicy(
+                config.policy, consultation_enabled=consultation_enabled,
+                subnet_discouragement_strength=config.consultation.effective_subnet_discouragement_strength(),
+            )
         policy = policy.to(device)
         load_checkpoint(checkpoint_path, policy, optimizer=None, map_location=device)
     else:
-        policy = RecurrentPolicy(config.policy, consultation_enabled=consultation_enabled).to(device)
+        policy = RecurrentPolicy(
+            config.policy, consultation_enabled=consultation_enabled,
+            subnet_discouragement_strength=config.consultation.effective_subnet_discouragement_strength(),
+        ).to(device)
     policy.eval()
     return policy
 

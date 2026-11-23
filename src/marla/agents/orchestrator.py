@@ -227,6 +227,7 @@ class OrchestratorLifecycleBehaviour(OneShotBehaviour):
         consulted_subnet: int | None,
         global_candidate_action_count: int,
         recent_actions: list[dict] | None = None,
+        request_subnet_discouragement: bool = False,
     ) -> ConsultationResult:
         """Matches ``learning.rollout.ConsultFn``'s signature (plus the
         optional request context ``RolloutCollector`` adds when enabled). ``legal_actions``
@@ -257,6 +258,7 @@ class OrchestratorLifecycleBehaviour(OneShotBehaviour):
             global_candidate_action_count=global_candidate_action_count,
             pending=agent.pending,
             recent_actions=recent_actions,
+            request_subnet_discouragement=request_subnet_discouragement,
         )
         scores = outcome.payload.scores if outcome.payload is not None else None
         return ConsultationResult(
@@ -268,6 +270,7 @@ class OrchestratorLifecycleBehaviour(OneShotBehaviour):
             output_tokens=outcome.payload.output_tokens if outcome.payload is not None else None,
             total_tokens=outcome.payload.total_tokens if outcome.payload is not None else None,
             reasoning_tokens=outcome.payload.reasoning_tokens if outcome.payload is not None else None,
+            subnet_discouragement=outcome.payload.subnet_discouragement if outcome.payload is not None else None,
         )
 
     async def _send_to_all(self, message_type: MessageType, conversation_id: str, performative: str) -> None:

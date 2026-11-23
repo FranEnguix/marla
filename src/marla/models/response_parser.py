@@ -95,3 +95,52 @@ def coerce_scores(raw_scores: dict) -> dict[str, float]:
             except ValueError:
                 continue
     return coerced
+
+
+DISCOURAGEMENT_KEY = "subnet_discouragement"
+
+
+def split_advice_object(raw: dict) -> tuple[dict, float | None, bool]:
+    """``(scores, subnet_discouragement, present)`` from a parsed response object.
+
+    Accepts the structured form ``{"scores": {...}, "subnet_discouragement": d}``
+    and, leniently, a flat score mapping that carries ``subnet_discouragement``
+    as one more top-level key (small models often merge the two). ``present``
+    says whether the key appeared at all; a value that cannot be read as a
+    number is reported as ``present`` with ``None`` so validation rejects it
+    instead of MARLA inventing a value.
+    """
+    if isinstance(raw.get("scores"), dict):
+        scores = raw["scores"]
+    else:
+        scores = {k: v for k, v in raw.items() if k != DISCOURAGEMENT_KEY}
+    if DISCOURAGEMENT_KEY not in raw:
+        return scores, None, False
+    value = raw[DISCOURAGEMENT_KEY]
+    if isinstance(value, bool):
+        return scores, None, True
+    if isinstance(value, (int, float)):
+        return scores, float(value), True
+    if isinstance(value, str):
+        try:
+            return scores, float(value), True
+        except ValueError:
+            return scores, None, True
+    return scores, None, True
+
+
+def parse_advice(raw_text: str, subnet_discouragement_requested: bool) -> tuple[dict[str, float], object]:
+    """``(scores, subnet_discouragement)`` from raw model output, exactly as
+    the Plan Maker puts them into its response payload (``None`` = leave the
+    field out). Without a discouragement request the output is read as the
+    plain score mapping, unchanged from before the field existed. With one,
+    the structured form (or a flat mapping carrying the key) is accepted; a
+    present but unreadable value is passed through as-is, so validation
+    rejects it rather than MARLA guessing a number."""
+    raw = extract_json_object(raw_text) or {}
+    if not subnet_discouragement_requested:
+        return coerce_scores(raw), None
+    scores, value, present = split_advice_object(raw)
+    if present and value is None:
+        value = raw.get(DISCOURAGEMENT_KEY)
+    return coerce_scores(scores), value if present else None

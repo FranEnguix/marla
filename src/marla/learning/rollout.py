@@ -75,6 +75,8 @@ class ConsultationResult:
     output_tokens: int | None = None
     total_tokens: int | None = None
     reasoning_tokens: int | None = None
+    # Accepted responses to a request that asked for it (schema 1.6).
+    subnet_discouragement: float | None = None
 
 
 @dataclass(frozen=True)
@@ -85,10 +87,14 @@ class ConsultationOptions:
 
     ``history_max_actions``: send the last N executed actions
     (``consultation.action_history``); None sends none.
+    ``subnet_discouragement``: ask for a ``subnet_discouragement`` value
+    (``consultation.subnet_discouragement``); its strength lives on the
+    policy (``RecurrentPolicy.subnet_discouragement_strength``).
     """
 
     history_max_actions: int | None = None
     history_other_subnets: str = "summary"
+    subnet_discouragement: bool = False
 
     @classmethod
     def from_config(cls, consultation) -> "ConsultationOptions":
@@ -96,6 +102,7 @@ class ConsultationOptions:
         return cls(
             history_max_actions=history.max_actions if history.enabled else None,
             history_other_subnets=history.other_subnets,
+            subnet_discouragement=consultation.subnet_discouragement.enabled,
         )
 
 
@@ -287,6 +294,16 @@ class StepRecord:
     # Number of recent-action entries sent with this consultation; None when
     # no history was sent (not queried, or consultation.action_history off).
     plan_maker_history_length: int | None = None
+    # Subnet discouragement (consultation.subnet_discouragement): the Plan
+    # Maker's d_t of an accepted response -- external advisory context PPO
+    # replay reuses verbatim, like the scores --, whether it moved
+    # probability (False when the consulted subnet holds every ordinary
+    # action), and the consulted subnet's conditional probability mass with
+    # and without it (diagnostics; None when not queried).
+    plan_maker_subnet_discouragement: float | None = None
+    subnet_discouragement_applied: bool | None = None
+    consulted_subnet_probability: float | None = None
+    consulted_subnet_probability_before_discouragement: float | None = None
     normalized_advice: list[float] | None = None
     beta: float | None = None
     alpha: float | None = None
@@ -702,6 +719,12 @@ class RolloutCollector:
                 plan_maker_total_tokens=decision["plan_maker_total_tokens"],
                 plan_maker_reasoning_tokens=decision["plan_maker_reasoning_tokens"],
                 plan_maker_history_length=decision["plan_maker_history_length"],
+                plan_maker_subnet_discouragement=decision["plan_maker_subnet_discouragement"],
+                subnet_discouragement_applied=decision["subnet_discouragement_applied"],
+                consulted_subnet_probability=decision["consulted_subnet_probability"],
+                consulted_subnet_probability_before_discouragement=decision[
+                    "consulted_subnet_probability_before_discouragement"
+                ],
                 normalized_advice=decision["normalized_advice"],
                 beta=decision["beta"],
                 alpha=decision["alpha"],
@@ -854,6 +877,10 @@ class RolloutCollector:
             "plan_maker_total_tokens": None,
             "plan_maker_reasoning_tokens": None,
             "plan_maker_history_length": None,
+            "plan_maker_subnet_discouragement": None,
+            "subnet_discouragement_applied": None,
+            "consulted_subnet_probability": None,
+            "consulted_subnet_probability_before_discouragement": None,
             "normalized_advice": None,
             "beta": None,
             "alpha": None,
@@ -913,6 +940,8 @@ class RolloutCollector:
         plan_maker_total_tokens: int | None = None
         plan_maker_reasoning_tokens: int | None = None
         plan_maker_history_length: int | None = None
+        plan_maker_subnet_discouragement: float | None = None
+        discouragement_tensor: torch.Tensor | None = None
         consulted_subnet: int | None = None
         consulted_action_indices: list[int] | None = None
         global_candidate_action_count: int | None = None
@@ -951,6 +980,8 @@ class RolloutCollector:
                     consulted_subnet, options.history_max_actions, options.history_other_subnets
                 )
                 plan_maker_history_length = len(request_context["recent_actions"])
+            if options.subnet_discouragement:
+                request_context["request_subnet_discouragement"] = True
             consult_start = time.monotonic()
             result = await self._consult_fn(
                 scope.consulted_actions, self._episode_id, self._episode_steps,
@@ -981,11 +1012,17 @@ class RolloutCollector:
                 consulted_indices_tensor = torch.tensor(
                     scope.consulted_indices, dtype=torch.long, device=step_out.z.device
                 )
+                if result.subnet_discouragement is not None:
+                    plan_maker_subnet_discouragement = float(result.subnet_discouragement)
+                    discouragement_tensor = torch.tensor(
+                        plan_maker_subnet_discouragement, dtype=torch.float32, device=step_out.z.device
+                    )
             else:
                 plan_maker_validation_status = "rejected"
 
         final_decision = compute_final_decision(
-            self._policy, step_out, sampled_query, plan_maker_confidence, consulted_indices_tensor
+            self._policy, step_out, sampled_query, plan_maker_confidence, consulted_indices_tensor,
+            subnet_discouragement=discouragement_tensor,
         )
 
         # BETA_ZERO/BETA_ONE: only meaningful when advice was actually
@@ -1000,11 +1037,15 @@ class RolloutCollector:
             and final_decision.normalized_advice is not None
         ):
             beta_value = step_out.base_logits.new_tensor(self._overrides.beta_override)
+            residual = final_decision.alpha * final_decision.normalized_advice
+            if final_decision.discouragement_shift is not None:
+                residual = residual - final_decision.discouragement_shift
             final_decision = FinalDecision(
-                final_logits=step_out.base_logits + beta_value * final_decision.alpha * final_decision.normalized_advice,
+                final_logits=step_out.base_logits + beta_value * residual,
                 beta=beta_value,
                 alpha=final_decision.alpha,
                 normalized_advice=final_decision.normalized_advice,
+                discouragement_shift=final_decision.discouragement_shift,
             )
 
         if self._overrides is not None and self._overrides.action_selection == "plan_maker_argmax":
@@ -1032,6 +1073,14 @@ class RolloutCollector:
             final_logits=final_decision.final_logits.detach(), selected_action_index=action_index,
             query_probability=query_probability.detach(), sampled_query=sampled_query,
         )
+        subnet_mass = subnet_mass_before = None
+        if consulted_action_indices is not None:
+            final_probs = torch.softmax(final_decision.final_logits.detach(), dim=-1)
+            subnet_mass = float(final_probs[consulted_action_indices].sum())
+            subnet_mass_before = subnet_mass
+            if final_decision.discouragement_shift is not None:
+                undiscouraged = final_decision.final_logits + final_decision.beta * final_decision.discouragement_shift
+                subnet_mass_before = float(torch.softmax(undiscouraged.detach(), dim=-1)[consulted_action_indices].sum())
 
         decision.update({
             "action_index": action_index,
@@ -1056,6 +1105,12 @@ class RolloutCollector:
             "plan_maker_total_tokens": plan_maker_total_tokens,
             "plan_maker_reasoning_tokens": plan_maker_reasoning_tokens,
             "plan_maker_history_length": plan_maker_history_length,
+            "plan_maker_subnet_discouragement": plan_maker_subnet_discouragement,
+            "subnet_discouragement_applied": (
+                final_decision.discouragement_shift is not None if plan_maker_subnet_discouragement is not None else None
+            ),
+            "consulted_subnet_probability": subnet_mass,
+            "consulted_subnet_probability_before_discouragement": subnet_mass_before,
             "normalized_advice": final_decision.normalized_advice.detach().tolist()
             if final_decision.normalized_advice is not None
             else None,

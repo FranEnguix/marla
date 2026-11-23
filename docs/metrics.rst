@@ -223,7 +223,15 @@ partial observability, not necessarily about attack competence.
     ``plan_maker_input_tokens``/``plan_maker_output_tokens``/``plan_maker_total_tokens``,
     ``plan_maker_reasoning_tokens`` (thinking mode only: the part of the
     output spent reasoning) and ``plan_maker_history_length`` (number of
-    recent-action entries sent; ``null`` when no history was sent).
+    recent-action entries sent; ``null`` when no history was sent). Subnet
+    discouragement (``null`` unless an accepted response carried one):
+    ``plan_maker_subnet_discouragement`` (d), ``subnet_discouragement_applied``
+    (false when the consulted subnet holds every ordinary action, so there
+    is nothing to shift probability to); for every queried decision,
+    ``consulted_subnet_probability`` and
+    ``consulted_subnet_probability_before_discouragement``, the consulted
+    subnet's conditional (ordinary-action) probability mass with and without
+    the discouragement term -- their difference is the mass shifted away.
 
     **Subnet-scoped consultation** (``null`` whenever ``queried`` is
     false -- nothing was consulted, not a missing measurement):

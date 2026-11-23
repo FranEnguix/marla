@@ -141,7 +141,8 @@ def config_hash(config: Config) -> str:
     not change decision or learning semantics.
 
     ``policy.action_evidence``/``policy.action_history`` and
-    ``consultation.action_history`` are likewise dropped while disabled
+    ``consultation.action_history``/``consultation.subnet_discouragement``
+    are likewise dropped while disabled
     (their default), so configs written before these blocks existed keep
     their hash.
     """
@@ -151,7 +152,8 @@ def config_hash(config: Config) -> str:
     for block in ("action_evidence", "action_history"):
         if dumped["policy"].get(block) == {"enabled": False}:
             del dumped["policy"][block]
-    if dumped["consultation"].get("action_history", {}).get("enabled") is False:
-        del dumped["consultation"]["action_history"]
+    for block in ("action_history", "subnet_discouragement"):
+        if dumped["consultation"].get(block, {}).get("enabled") is False:
+            del dumped["consultation"][block]
     canonical = json.dumps(dumped, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()

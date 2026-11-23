@@ -30,14 +30,18 @@ def validate_advisory_response_body(
     expected_run_id: str,
     expected_request_id: str,
     expected_action_ids: set[str],
+    expect_subnet_discouragement: bool = False,
 ) -> AdvisoryResponsePayload:
     """Validate a Plan Maker response body against its originating request's context.
 
     Raises :class:`AdvisoryValidationError` with a specific ``reason`` on the
     first failing check: ``invalid_schema``, ``run_id_mismatch``,
-    ``request_id_mismatch``, or ``action_id_coverage_mismatch``. Score
-    numeric-type and ``[0,1]`` bound checks happen inside
-    :class:`AdvisoryResponsePayload` itself and surface as ``invalid_schema``.
+    ``request_id_mismatch``, ``action_id_coverage_mismatch``, or -- for the
+    subnet discouragement -- ``missing_subnet_discouragement`` (requested
+    but absent) / ``unexpected_subnet_discouragement`` (present but not
+    requested). Score and discouragement numeric-type and ``[0,1]`` bound
+    checks happen inside :class:`AdvisoryResponsePayload` itself and surface
+    as ``invalid_schema``.
     """
     try:
         response = AdvisoryResponsePayload.model_validate(raw_body)
@@ -59,6 +63,15 @@ def validate_advisory_response_body(
         unknown = sorted(actual_ids - expected_action_ids)
         raise AdvisoryValidationError(
             "action_id_coverage_mismatch", f"missing={missing} unknown={unknown}"
+        )
+
+    if expect_subnet_discouragement and response.subnet_discouragement is None:
+        raise AdvisoryValidationError(
+            "missing_subnet_discouragement", "a subnet_discouragement value in [0,1] was requested"
+        )
+    if not expect_subnet_discouragement and response.subnet_discouragement is not None:
+        raise AdvisoryValidationError(
+            "unexpected_subnet_discouragement", "subnet_discouragement was not requested"
         )
 
     return response

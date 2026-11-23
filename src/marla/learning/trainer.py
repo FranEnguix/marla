@@ -135,7 +135,10 @@ def build_policy_and_optimizer(
     than ``"adam"`` at validation time, so there is nothing to branch on
     here.
     """
-    policy = RecurrentPolicy(config.policy, consultation_enabled=consultation_enabled).to(device)
+    policy = RecurrentPolicy(
+        config.policy, consultation_enabled=consultation_enabled,
+        subnet_discouragement_strength=config.consultation.effective_subnet_discouragement_strength(),
+    ).to(device)
     optimizer = torch.optim.Adam(
         policy.parameters(), lr=config.policy.ppo.optimizer.learning_rate, eps=config.policy.ppo.optimizer.eps
     )
