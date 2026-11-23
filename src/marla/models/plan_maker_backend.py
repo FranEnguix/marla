@@ -22,6 +22,11 @@ class BackendResponse:
     input_tokens: int | None = None
     output_tokens: int | None = None
     total_tokens: int | None = None
+    # Thinking mode only: generated tokens spent on reasoning (part of
+    # output_tokens; stripped from raw_text), and whether the reply ran out
+    # of tokens before its reasoning ended (raw_text is then empty).
+    reasoning_tokens: int | None = None
+    reasoning_truncated: bool = False
 
 
 class PlanMakerBackend(Protocol):

@@ -21,14 +21,90 @@ without the Plan Maker's response). This backend therefore calls
 ``cpu | gpu | auto`` semantics as every other locally executed model (spec
 section 18): a ``gpu`` request that can't actually initialize CUDA raises
 before the agent ever loads weights, let alone reports ready.
+
+Instruct vs. thinking mode (``model.mode``): both are selected through the
+model's own chat template -- ``enable_thinking=False`` (instruct) or
+``enable_thinking=True`` plus ``reasoning_effort`` (thinking), never both
+switches at once (:func:`chat_template_kwargs`). Reasoning is cut off the
+generated token sequence at the last ``</think>`` before decoding
+(:func:`split_reasoning`), so only the answer reaches the strict JSON
+parser. ``weights`` loads the canonical ``name`` from another location or
+registered ID; a load failure raises :class:`PlanMakerModelLoadError` and
+never falls back to a different model.
 """
 
 from __future__ import annotations
 
 import time
+from typing import Any
 
 from marla.models.plan_maker_backend import BackendResponse
 from marla.runtime.device import DeviceRequest, resolve_device
+
+# Token that closes a reasoning block in thinking-capable chat models (Qwen3
+# family and successors). Matched by token id on the generated sequence, so
+# it is found whether or not the tokenizer treats it as a special token.
+THINK_END_TOKEN = "</think>"
+THINK_START_TOKEN = "<think>"
+
+
+class PlanMakerModelLoadError(RuntimeError):
+    """The configured Plan Maker model could not be loaded. Never answered by
+    loading some other model instead."""
+
+
+def chat_template_kwargs(
+    chat_template: str | None, mode: str, reasoning_effort: str | None, model_name: str
+) -> dict[str, Any]:
+    """The extra ``apply_chat_template`` arguments for ``mode``.
+
+    The template itself says what it supports: ``enable_thinking`` (the
+    instruct/thinking switch) and ``reasoning_effort``. Instruct mode sends
+    ``enable_thinking=False`` when the template has the switch and nothing
+    otherwise (a plain instruct model); it never sends a reasoning effort.
+    Thinking mode needs the switch and sends ``enable_thinking=True`` plus the
+    effort, when one is configured. Unsupported combinations raise instead of
+    being silently dropped.
+    """
+    template = chat_template or ""
+    has_switch = "enable_thinking" in template
+    has_effort = "reasoning_effort" in template
+    if mode == "instruct":
+        return {"enable_thinking": False} if has_switch else {}
+    if mode != "thinking":
+        raise ValueError(f"unknown Plan Maker mode {mode!r}")
+    if not has_switch:
+        raise ValueError(
+            f"model.mode: thinking requested, but the chat template of {model_name!r} has no "
+            "enable_thinking switch; use mode: instruct"
+        )
+    kwargs: dict[str, Any] = {"enable_thinking": True}
+    if reasoning_effort is not None:
+        if not has_effort:
+            raise ValueError(
+                f"model.reasoning_effort: {reasoning_effort} requested, but the chat template of "
+                f"{model_name!r} has no reasoning_effort parameter; set reasoning_effort: null"
+            )
+        kwargs["reasoning_effort"] = reasoning_effort
+    return kwargs
+
+
+def split_reasoning(generated_ids: list[int], think_end_id: int | None, mode: str) -> tuple[list[int], int, bool]:
+    """``(answer_ids, reasoning_token_count, reasoning_truncated)``.
+
+    Everything up to and including the LAST ``</think>`` is reasoning and
+    never reaches the response parser (it may contain braces or draft JSON).
+    In thinking mode a reply without ``</think>`` ran out of tokens inside its
+    reasoning: it has no answer (empty, so the Gatekeeper's correction path
+    handles it). In instruct mode the template already closes the reasoning
+    block in the prompt, so the whole reply is the answer.
+    """
+    if think_end_id is not None and think_end_id in generated_ids:
+        end = len(generated_ids) - 1 - generated_ids[::-1].index(think_end_id)
+        return generated_ids[end + 1 :], end + 1, False
+    if mode == "thinking":
+        return [], len(generated_ids), True
+    return generated_ids, 0, False
 
 
 class LocalTransformersBackend:
@@ -50,7 +126,22 @@ class LocalTransformersBackend:
     # retries) has to be repeated, which costs far more.
     _SAFETY_MARGIN = 1.5
 
-    def __init__(self, model_name: str, device: DeviceRequest, max_new_tokens: int = 512):
+    def __init__(
+        self,
+        model_name: str,
+        device: DeviceRequest,
+        max_new_tokens: int = 512,
+        *,
+        weights: str | None = None,
+        revision: str | None = None,
+        mode: str = "instruct",
+        reasoning_effort: str | None = "medium",
+        thinking_max_new_tokens: int = 4096,
+        dtype: str = "auto",
+        device_map: str = "device",
+        quantization: str = "none",
+        generation: dict[str, Any] | None = None,
+    ):
         # Imported lazily: transformers/torch model loading is heavy and only
         # needed when the local backend is actually selected (extra `local-lm`).
         try:
@@ -66,18 +157,82 @@ class LocalTransformersBackend:
         resolved = resolve_device(device)
         self.resolved_device = resolved.resolved
         self.requested_device = resolved.requested
+        self.model_name = model_name
+        self.weights_source = weights or model_name
+        self.mode = mode
         self._max_new_tokens = max_new_tokens
-
-        self._tokenizer = AutoTokenizer.from_pretrained(model_name)
-        self._model = AutoModelForCausalLM.from_pretrained(model_name, dtype="auto")
-        self._model.to(self.resolved_device)
-        self._model.eval()
+        self._thinking_max_new_tokens = thinking_max_new_tokens
         self._torch = torch
+
+        load_kwargs: dict[str, Any] = {
+            "dtype": dtype if dtype == "auto" else getattr(torch, dtype),
+            "device_map": "auto" if device_map == "auto" else self.resolved_device,
+        }
+        if revision is not None:
+            load_kwargs["revision"] = revision
+        if quantization == "fp8_dequantize":
+            from transformers import FineGrainedFP8Config
+
+            # Only the loading attribute is taken from here; block size and
+            # unconverted modules come from the checkpoint's own config.
+            load_kwargs["quantization_config"] = FineGrainedFP8Config(dequantize=True)
+        elif quantization != "none":
+            load_kwargs["quantization_config"] = _bitsandbytes_config(quantization)
+        try:
+            self._tokenizer = AutoTokenizer.from_pretrained(self.weights_source, revision=revision)
+            self._model = AutoModelForCausalLM.from_pretrained(self.weights_source, **load_kwargs)
+        except Exception as exc:
+            raise PlanMakerModelLoadError(
+                f"could not load the Plan Maker model {model_name!r} from {self.weights_source!r}"
+                f"{f' (revision {revision})' if revision else ''}: {exc}"
+            ) from exc
+        self._model.eval()
+
+        template = self._tokenizer.chat_template
+        if isinstance(template, dict):  # named templates
+            template = "\n".join(str(t) for t in template.values())
+        self._has_chat_template = bool(template)
+        # Raises for unsupported mode/effort combinations before any request is served.
+        self._template_kwargs = chat_template_kwargs(template, mode, reasoning_effort, model_name)
+        think_end = self._tokenizer.convert_tokens_to_ids(THINK_END_TOKEN) if self._has_chat_template else None
+        unknown = getattr(self._tokenizer, "unk_token_id", None)
+        self._think_end_id = think_end if isinstance(think_end, int) and think_end != unknown else None
+        if mode == "thinking" and self._think_end_id is None:
+            raise ValueError(f"model.mode: thinking requested, but {model_name!r} has no {THINK_END_TOKEN} token")
+
+        generation = generation or {}
+        if generation.get("do_sample"):
+            self._generation_kwargs = {"do_sample": True} | {
+                k: generation[k] for k in ("temperature", "top_p", "top_k") if generation.get(k) is not None
+            }
+        else:
+            # Greedy: explicitly clear the sampling defaults a model ships in
+            # its generation_config.json instead of letting them leak in.
+            self._generation_kwargs = {"do_sample": False, "temperature": None, "top_p": None, "top_k": None}
+
+    @classmethod
+    def from_config(cls, model_config, device: DeviceRequest) -> "LocalTransformersBackend":
+        return cls(
+            model_name=model_config.name,
+            device=device,
+            max_new_tokens=model_config.max_new_tokens,
+            weights=model_config.weights,
+            revision=model_config.revision,
+            mode=model_config.mode,
+            reasoning_effort=model_config.reasoning_effort,
+            thinking_max_new_tokens=model_config.thinking_max_new_tokens,
+            dtype=model_config.dtype,
+            device_map=model_config.device_map,
+            quantization=model_config.quantization,
+            generation=model_config.generation.model_dump(),
+        )
 
     async def generate(self, prompt: str, legal_action_ids: list[str]) -> BackendResponse:
         # See the module docstring: asyncio.to_thread hangs indefinitely for
         # this exact call in this environment, so this runs synchronously.
         max_new_tokens = max(self._max_new_tokens, self._estimate_max_new_tokens(legal_action_ids))
+        if self.mode == "thinking":
+            max_new_tokens += self._thinking_max_new_tokens
         return self._generate_sync(prompt, max_new_tokens)
 
     def _estimate_max_new_tokens(self, legal_action_ids: list[str]) -> int:
@@ -89,37 +244,53 @@ class LocalTransformersBackend:
 
     def _generate_sync(self, prompt: str, max_new_tokens: int) -> BackendResponse:
         start = time.monotonic()
+        device = self._model.device
         # apply_chat_template(..., return_tensors="pt") and a plain tokenizer
         # call both return a BatchEncoding (input_ids + attention_mask), not
         # a raw tensor -- unpacked as kwargs below so generate() gets the
         # attention_mask too, not just input_ids.
-        if getattr(self._tokenizer, "chat_template", None):
+        if self._has_chat_template:
             messages = [{"role": "user", "content": prompt}]
             inputs = self._tokenizer.apply_chat_template(
-                messages, add_generation_prompt=True, return_tensors="pt"
-            ).to(self.resolved_device)
+                messages, add_generation_prompt=True, return_tensors="pt", return_dict=True,
+                **self._template_kwargs,
+            ).to(device)
         else:
             # Base (non-instruct-tuned) models have no chat template configured.
-            inputs = self._tokenizer(prompt, return_tensors="pt").to(self.resolved_device)
+            inputs = self._tokenizer(prompt, return_tensors="pt").to(device)
 
         input_length = inputs["input_ids"].shape[-1]
         with self._torch.no_grad():
             output_ids = self._model.generate(
                 **inputs,
                 max_new_tokens=max_new_tokens,
-                do_sample=False,
                 pad_token_id=self._tokenizer.eos_token_id,
+                **self._generation_kwargs,
             )
 
-        generated = output_ids[0][input_length:]
-        text = self._tokenizer.decode(generated, skip_special_tokens=True)
+        generated = output_ids[0][input_length:].tolist()
+        answer_ids, reasoning_tokens, truncated = split_reasoning(generated, self._think_end_id, self.mode)
+        text = self._tokenizer.decode(answer_ids, skip_special_tokens=True)
         latency_ms = (time.monotonic() - start) * 1000
         input_tokens = int(input_length)
-        output_tokens = int(generated.shape[-1])
+        output_tokens = len(generated)
         return BackendResponse(
             raw_text=text,
             latency_ms=latency_ms,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             total_tokens=input_tokens + output_tokens,
+            reasoning_tokens=reasoning_tokens if self.mode == "thinking" else None,
+            reasoning_truncated=truncated,
         )
+
+
+def _bitsandbytes_config(quantization: str):
+    try:
+        import bitsandbytes  # noqa: F401
+        from transformers import BitsAndBytesConfig
+    except ImportError as exc:
+        raise ImportError(f"model.quantization: {quantization} needs the bitsandbytes package") from exc
+    if quantization == "bitsandbytes_8bit":
+        return BitsAndBytesConfig(load_in_8bit=True)
+    return BitsAndBytesConfig(load_in_4bit=True)

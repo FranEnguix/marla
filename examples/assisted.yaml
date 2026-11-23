@@ -193,15 +193,37 @@ agents:
       # in this release -- fails loudly and immediately with an
       # explanatory error if selected, rather than silently doing nothing.
       backend: local
-      # A smaller 0.5B-parameter model was tried first for a faster
-      # download/first run, but in practice it doesn't reliably score
-      # every one of the required action IDs in one attempt (observed:
-      # 10/11 covered, then 1/11 after a correction retry) -- it reasons
-      # sensibly about which actions look promising, it just doesn't
-      # reliably enumerate the full required set. This model follows
-      # "score every one of these N items, exactly" far more reliably.
-      # ~3GB one-time download.
-      name: Qwen/Qwen2.5-1.5B-Instruct
+      # MARLA's default Plan Maker (also used when `name` is omitted). Its
+      # canonical identity is recorded in every advisory response, cache key
+      # and run's metadata.json. Needs a GPU: ~56 GB of bf16 weights.
+      name: Qwen/Qwen3.8-27B
+      # Optional: load the same model from somewhere else -- a local
+      # directory, or another registered ID of the same model such as its
+      # official FP8 build (~29 GB). `name` stays the recorded identity and
+      # a load failure never falls back to another model.
+      weights: null  # e.g. Qwen/Qwen3.8-27B-FP8
+      revision: null  # pin a Hub commit for reproducibility
+      # instruct (default): non-thinking structured-response generation.
+      # thinking: the model reasons first (stripped before parsing); then
+      # reasoning_effort (low | medium | xhigh) applies and
+      # thinking_max_new_tokens is added to the generation budget. Both are
+      # passed through the model's chat template, never both switches at once.
+      mode: instruct
+      reasoning_effort: medium
+      thinking_max_new_tokens: 4096
+      dtype: auto  # auto | bfloat16 | float16 | float32
+      device_map: device  # device (all on MARLA's device) | auto (accelerate placement)
+      # none | fp8_dequantize (an FP8 build such as Qwen/Qwen3.8-27B-FP8,
+      # dequantized to bf16 at load: no FP8 kernels needed) |
+      # bitsandbytes_8bit | bitsandbytes_4bit
+      quantization: none
+      # Greedy decoding (deterministic responses, which stored-advice PPO
+      # replay and the advisory cache assume). Sampling: do_sample: true
+      # plus temperature/top_p/top_k.
+      generation:
+        do_sample: false
+      # Small development model for CPU-only machines and quick tests
+      # (~3 GB): name: Qwen/Qwen2.5-1.5B-Instruct (mode: instruct).
       # A *floor* on generation length, not a fixed value -- the local
       # backend also estimates a per-request minimum from the actual
       # number and length of legal action IDs and uses whichever is

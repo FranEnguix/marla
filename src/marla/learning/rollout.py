@@ -74,6 +74,7 @@ class ConsultationResult:
     input_tokens: int | None = None
     output_tokens: int | None = None
     total_tokens: int | None = None
+    reasoning_tokens: int | None = None
 
 
 # Subnet-scoped consultation (spec sections 2-9): ``legal_actions`` here is
@@ -260,6 +261,7 @@ class StepRecord:
     plan_maker_input_tokens: int | None = None
     plan_maker_output_tokens: int | None = None
     plan_maker_total_tokens: int | None = None
+    plan_maker_reasoning_tokens: int | None = None
     normalized_advice: list[float] | None = None
     beta: float | None = None
     alpha: float | None = None
@@ -667,6 +669,7 @@ class RolloutCollector:
                 plan_maker_input_tokens=decision["plan_maker_input_tokens"],
                 plan_maker_output_tokens=decision["plan_maker_output_tokens"],
                 plan_maker_total_tokens=decision["plan_maker_total_tokens"],
+                plan_maker_reasoning_tokens=decision["plan_maker_reasoning_tokens"],
                 normalized_advice=decision["normalized_advice"],
                 beta=decision["beta"],
                 alpha=decision["alpha"],
@@ -817,6 +820,7 @@ class RolloutCollector:
             "plan_maker_input_tokens": None,
             "plan_maker_output_tokens": None,
             "plan_maker_total_tokens": None,
+            "plan_maker_reasoning_tokens": None,
             "normalized_advice": None,
             "beta": None,
             "alpha": None,
@@ -874,6 +878,7 @@ class RolloutCollector:
         plan_maker_input_tokens: int | None = None
         plan_maker_output_tokens: int | None = None
         plan_maker_total_tokens: int | None = None
+        plan_maker_reasoning_tokens: int | None = None
         consulted_subnet: int | None = None
         consulted_action_indices: list[int] | None = None
         global_candidate_action_count: int | None = None
@@ -918,6 +923,7 @@ class RolloutCollector:
             plan_maker_input_tokens = result.input_tokens
             plan_maker_output_tokens = result.output_tokens
             plan_maker_total_tokens = result.total_tokens
+            plan_maker_reasoning_tokens = result.reasoning_tokens
             if result.status == "accepted":
                 assert result.scores is not None
                 plan_maker_validation_status = "accepted"
@@ -1003,6 +1009,7 @@ class RolloutCollector:
             "plan_maker_input_tokens": plan_maker_input_tokens,
             "plan_maker_output_tokens": plan_maker_output_tokens,
             "plan_maker_total_tokens": plan_maker_total_tokens,
+            "plan_maker_reasoning_tokens": plan_maker_reasoning_tokens,
             "normalized_advice": final_decision.normalized_advice.detach().tolist()
             if final_decision.normalized_advice is not None
             else None,

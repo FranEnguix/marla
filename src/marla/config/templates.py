@@ -115,12 +115,11 @@ experiment:
 execution:
   mode: local
 
-# Forced to cpu, not auto: a small model doing this few tokens of generation
-# is plenty fast on CPU, and GPU health/availability varies a lot across
-# machines -- a first-run "does the platform work" demo shouldn't gamble on
-# it. Switch to auto/gpu once you've confirmed the pipeline runs and want
-# the speed for a real, longer training run.
-device: cpu
+# auto: the default Plan Maker (Qwen/Qwen3.8-27B, below) needs a GPU --
+# about 56 GB of bf16 weights, or 29 GB with its official FP8 build. To try
+# the pipeline on a CPU-only machine instead, set device: cpu and switch the
+# model to the small development model shown below.
+device: auto
 
 xmpp:
   server: localhost
@@ -197,21 +196,18 @@ agents:
     role: plan_maker
     model:
       backend: local
-      # Same production-scale model as examples/assisted.yaml. A smaller
-      # 0.5B model was tried first for a faster download/first run, but in
-      # practice it doesn't reliably score every one of the required action
-      # IDs (observed: 10/11 covered, then 1/11 after a correction retry) --
-      # it reasons sensibly about which actions look promising, it just
-      # doesn't reliably enumerate the full required set. This model follows
-      # "score every one of these N items" far more reliably. ~3GB one-time
-      # download.
-      name: Qwen/Qwen2.5-1.5B-Instruct
-      # The expected advisory response is a small JSON object, nowhere near
-      # the default 512-token generation budget; each unnecessary token is
-      # real wall-clock time, multiplied by however many consultations this
-      # run makes and by the correction loop's retries on top of that. A
-      # complete, correctly-shaped mapping for this scenario's 11 actions
-      # needs ~200 tokens; 256 leaves real headroom without being wasteful.
+      # MARLA's default Plan Maker (the same as examples/assisted.yaml).
+      # instruct: non-thinking structured answers; mode: thinking enables
+      # the model's reasoning, at reasoning_effort low | medium | xhigh.
+      name: Qwen/Qwen3.8-27B
+      mode: instruct
+      reasoning_effort: medium
+      # Load the same model from its official FP8 build (half the memory):
+      # weights: Qwen/Qwen3.8-27B-FP8
+      # Small development model (CPU-friendly, ~3 GB): replace the lines
+      # above with `name: Qwen/Qwen2.5-1.5B-Instruct`.
+      # A floor on the answer's generation budget; the backend also sizes it
+      # from the number and length of the action IDs to be scored.
       max_new_tokens: 256
     prompt_version: nasimemu-plan-maker-v1
     knowledge:

@@ -556,13 +556,69 @@ Plan Maker agents
     :doc:`installation`) or ``remote`` (not implemented in this release;
     fails loudly and immediately with an explanatory error, see
     :mod:`marla.models.remote_backend`).
-  - ``name`` (str, required): a Hugging Face model ID (``local`` backend)
-    or an implementation-defined identifier (``remote`` backend).
+  - ``name`` (str, default ``Qwen/Qwen3.8-27B``): the model's canonical
+    identity -- a Hugging Face model ID (``local`` backend) or an
+    implementation-defined identifier (``remote`` backend). It is what
+    advisory responses (``model_version``), advisory-cache keys and
+    ``metadata.json`` record. Any other model remains selectable; the small
+    ``Qwen/Qwen2.5-1.5B-Instruct`` is a practical development/test model.
+  - ``weights`` (str or null, default ``null``): load the weights from
+    somewhere other than ``name`` -- a local directory, or another
+    registered ID of the *same* model (for example the provider's official
+    ``Qwen/Qwen3.8-27B-FP8`` build). ``name`` stays the recorded identity;
+    ``weights`` is recorded next to it (``metadata.json``
+    ``plan_maker.model_inference``) and is part of the cache key. A model
+    that cannot be loaded raises
+    :class:`marla.models.local_backend.PlanMakerModelLoadError`; MARLA never
+    substitutes another model.
+  - ``revision`` (str or null): Hub revision (branch, tag or commit) to pin.
+  - ``mode`` (``instruct`` | ``thinking``, default ``instruct``):
+    ``instruct`` is non-thinking structured-response generation, the
+    default for the advisory task. ``thinking`` lets the model reason before
+    answering. Both are selected through the model's chat template
+    (``enable_thinking=False`` / ``enable_thinking=True``); a template
+    without that switch cannot run in thinking mode and the run fails at
+    start-up. The reasoning is cut off the generated tokens at the last
+    ``</think>`` before the answer is parsed, so it can never confuse the
+    strict JSON validation; a reply that runs out of tokens inside its
+    reasoning has no answer and goes through the normal correction path.
+  - ``reasoning_effort`` (``low`` | ``medium`` | ``xhigh`` | null, default
+    ``medium``): thinking mode only, never sent in instruct mode. Sent as the
+    chat template's ``reasoning_effort``; a template without that parameter
+    requires ``null`` (which sends nothing, so the template's own default
+    applies -- ``xhigh`` for Qwen3.8).
+  - ``thinking_max_new_tokens`` (int > 0, default ``4096``): thinking mode
+    only, added to the answer budget below for the reasoning.
+  - ``dtype`` (``auto`` | ``bfloat16`` | ``float16`` | ``float32``,
+    default ``auto`` = the checkpoint's own dtype).
+  - ``device_map`` (``device`` | ``auto``, default ``device``): ``device``
+    loads every weight straight onto MARLA's resolved device (no CPU copy
+    of a large model); ``auto`` lets ``accelerate`` place the model across
+    GPUs/CPU.
+  - ``quantization`` (``none`` | ``fp8_dequantize`` | ``bitsandbytes_8bit``
+    | ``bitsandbytes_4bit``, default ``none``): ``none`` loads the
+    checkpoint as published (an FP8 build then needs transformers' FP8
+    kernels, i.e. the ``kernels`` package); ``fp8_dequantize`` loads an FP8
+    build and dequantizes it to bf16 at load time, which needs no FP8
+    kernels; the ``bitsandbytes`` options quantize on the fly.
+  - ``generation``: ``do_sample`` (default ``false``, greedy) and, only
+    with ``do_sample: true``, ``temperature`` / ``top_p`` / ``top_k``.
+    Greedy decoding makes a response a deterministic function of its
+    prompt, which the stored-advice PPO replay and the advisory cache
+    assume.
   - ``max_new_tokens`` (int, default ``512``): a *floor* on generation
     length, not a fixed value -- the local backend also estimates a
     per-request minimum from the actual number and length of legal action
     IDs and uses whichever is larger (see
     :class:`marla.models.local_backend.LocalTransformersBackend`).
+
+  Resources: Qwen3.8-27B has 27.8 B parameters (about 56 GB in bf16). On
+  one 94 GB H100 its FP8 build loaded with ``quantization: fp8_dequantize``
+  occupies about 50 GiB of GPU memory. Without the optional
+  ``flash-linear-attention`` and ``causal-conv1d`` packages, transformers
+  runs its linear-attention layers through reference PyTorch code, and
+  generation was measured at roughly 9 tokens/s (one short advisory
+  answer: ~8 s).
 - ``prompt_version`` (str, required): free-text version tag, echoed back in
   every advisory response for reproducibility bookkeeping.
 - ``knowledge``:

@@ -206,6 +206,7 @@ class PlanMakerAgent(Agent):
             "input_tokens": response.input_tokens,
             "output_tokens": response.output_tokens,
             "total_tokens": response.total_tokens,
+            "reasoning_tokens": response.reasoning_tokens,
         }
         metadata = MessageMetadata(
             performative="inform",

@@ -106,6 +106,7 @@ DECISIONS_NULLABLE_INTEGER_COLUMNS: tuple[str, ...] = (
     "plan_maker_input_tokens",
     "plan_maker_output_tokens",
     "plan_maker_total_tokens",
+    "plan_maker_reasoning_tokens",
     # None for FINISH.
     "selected_action_prior_attempts",
     "selected_action_prior_unproductive_attempts",

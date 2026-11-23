@@ -28,7 +28,8 @@ from marla.config.models import (
 # 1.1: AdvisoryRequestPayload legal_actions -> candidate_actions, + consulted_subnet/global_candidate_action_count
 # (subnet-scoped consultation). 1.2: AdvisoryObjective.finish_reward (resolved FINISH-reward settings for the prompt).
 # 1.3: FinishRewardSpec reduced to the two per-target coefficients; candidate_actions never include FINISH.
-MESSAGE_SCHEMA_VERSION = "1.3"
+# 1.4: AdvisoryResponsePayload.reasoning_tokens (thinking-mode Plan Makers).
+MESSAGE_SCHEMA_VERSION = "1.4"
 
 
 class MessageType(str, Enum):
@@ -176,6 +177,8 @@ class AdvisoryResponsePayload(BaseModel):
     input_tokens: int | None = None
     output_tokens: int | None = None
     total_tokens: int | None = None
+    # Thinking mode only: generated tokens spent on reasoning (included in output_tokens).
+    reasoning_tokens: int | None = None
 
     @field_validator("scores")
     @classmethod

@@ -105,6 +105,7 @@ def _build_consult_fn(config: Config, run_id: str, device: DeviceRequest, cache:
         run_id=run_id,
         max_schema_revisions=config.consultation.max_schema_revisions or 0,
         cache=cache,
+        model_identity=plan_maker_cfg.model.inference_identity(),
     )
 
 

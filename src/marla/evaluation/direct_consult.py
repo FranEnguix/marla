@@ -15,6 +15,7 @@ layer around it.
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
@@ -42,7 +43,12 @@ class DirectConsultant:
         run_id: str,
         max_schema_revisions: int,
         cache: AdvisoryCache | None = None,
+        model_identity: dict[str, Any] | None = None,
     ):
+        """``model_identity``: ``PlanMakerModelConfig.inference_identity()``
+        -- weights, revision, mode, decoding settings -- folded into the
+        cache key's model revision so differently configured models never
+        share cached responses. ``None`` keys on ``model_version`` alone."""
         self._backend = backend
         self._knowledge_base = knowledge_base
         self._model_version = model_version
@@ -50,6 +56,10 @@ class DirectConsultant:
         self._run_id = run_id
         self._max_schema_revisions = max_schema_revisions
         self._cache = cache
+        self._model_revision = (
+            json.dumps(model_identity, sort_keys=True, separators=(",", ":")) if model_identity is not None
+            else model_version
+        )
         # Counters exposed for VALIDATION.md / manifest bookkeeping: how much
         # the cache actually saved, not just that it exists.
         self.cache_hits = 0
@@ -79,7 +89,7 @@ class DirectConsultant:
             observation=observation,
             legal_action_ids=legal_action_ids,
             model_name=self._model_version,
-            model_revision=self._model_version,  # see AUDIT.md: no separate HF revision is pinned
+            model_revision=self._model_revision,
             prompt_version=PROMPT_VERSION,
             knowledge_version=self._knowledge_base.version,
             objective=self._objective.model_dump(mode="json"),
@@ -158,6 +168,7 @@ class DirectConsultant:
                 "input_tokens": response.input_tokens,
                 "output_tokens": response.output_tokens,
                 "total_tokens": response.total_tokens,
+                "reasoning_tokens": response.reasoning_tokens,
             }
             try:
                 validated = validate_advisory_response_body(
@@ -171,6 +182,7 @@ class DirectConsultant:
                     input_tokens=response.input_tokens,
                     output_tokens=response.output_tokens,
                     total_tokens=response.total_tokens,
+                    reasoning_tokens=response.reasoning_tokens,
                 )
             except AdvisoryValidationError as exc:
                 current_prompt = build_correction_prompt(prompt, exc.reason, exc.detail, legal_action_ids)

@@ -264,6 +264,7 @@ class OrchestratorLifecycleBehaviour(OneShotBehaviour):
             input_tokens=outcome.payload.input_tokens if outcome.payload is not None else None,
             output_tokens=outcome.payload.output_tokens if outcome.payload is not None else None,
             total_tokens=outcome.payload.total_tokens if outcome.payload is not None else None,
+            reasoning_tokens=outcome.payload.reasoning_tokens if outcome.payload is not None else None,
         )
 
     async def _send_to_all(self, message_type: MessageType, conversation_id: str, performative: str) -> None:

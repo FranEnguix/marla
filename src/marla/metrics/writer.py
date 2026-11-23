@@ -114,7 +114,7 @@ _DECISIONS_FIELDS = [
     "query_probability", "queried", "request_id", "response_status", "response_latency_ms",
     "plan_maker_top_action_id", "selected_action_plan_maker_rank", "beta", "alpha",
     "advice_changed_top_action",
-    "plan_maker_input_tokens", "plan_maker_output_tokens", "plan_maker_total_tokens",
+    "plan_maker_input_tokens", "plan_maker_output_tokens", "plan_maker_total_tokens", "plan_maker_reasoning_tokens",
     # Subnet-scoped consultation (spec sections 2-23): consultation_scope/
     # consulted_subnet/consulted_candidate_action_count/
     # consultation_action_reduction_ratio are None on a non-queried
@@ -627,6 +627,7 @@ def _decision_row(record: StepRecord, advantage: float, return_target: float) ->
         "plan_maker_input_tokens": record.plan_maker_input_tokens,
         "plan_maker_output_tokens": record.plan_maker_output_tokens,
         "plan_maker_total_tokens": record.plan_maker_total_tokens,
+        "plan_maker_reasoning_tokens": record.plan_maker_reasoning_tokens,
         # Subnet-scoped consultation (spec section 23) -- consultation_scope
         # is a fixed literal ("subnet_scoped") rather than a boolean/enum
         # column of its own values, kept for forward-compatible filtering
@@ -1269,6 +1270,8 @@ def _metadata_dict(
                 "alias": plan_maker_cfg.alias,
                 "jid": plan_maker_cfg.jid,
                 "model_name": plan_maker_cfg.model.name,
+                # Canonical name plus where the weights came from and how they were run.
+                "model_inference": plan_maker_cfg.model.inference_identity(),
                 "prompt_version": plan_maker_cfg.prompt_version,
                 "knowledge_version": plan_maker_cfg.knowledge.version,
             }

@@ -442,9 +442,74 @@ class ConsultationConfig(MarlaBaseModel):
         return self
 
 
+# The Plan Maker model MARLA uses when ``agents[].model.name`` is omitted.
+# Canonical identity: what configs, advisory responses, cache keys and run
+# metadata record, even when the weights are loaded from elsewhere (see
+# PlanMakerModelConfig.weights).
+DEFAULT_PLAN_MAKER_MODEL = "Qwen/Qwen3.8-27B"
+
+
+class PlanMakerGenerationConfig(MarlaBaseModel):
+    """Decoding settings of the local backend. The default is greedy decoding
+    (``do_sample: false``), which makes a response a deterministic function of
+    its prompt -- the property PPO replay of stored advice and the advisory
+    cache rely on. The sampling parameters are only valid with
+    ``do_sample: true`` and are otherwise rejected rather than ignored."""
+
+    do_sample: bool = False
+    temperature: float | None = Field(default=None, gt=0)
+    top_p: float | None = Field(default=None, gt=0, le=1)
+    top_k: int | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def _sampling_parameters_require_sampling(self) -> "PlanMakerGenerationConfig":
+        if not self.do_sample:
+            given = [n for n in ("temperature", "top_p", "top_k") if getattr(self, n) is not None]
+            if given:
+                raise ValueError(f"generation.{', '.join(given)} require(s) generation.do_sample: true")
+        return self
+
+
 class PlanMakerModelConfig(MarlaBaseModel):
     backend: Literal["local", "remote"]
-    name: str
+    name: str = DEFAULT_PLAN_MAKER_MODEL
+    # Where the local backend actually loads the weights from, when that is
+    # not ``name`` itself: a local directory, or another registered model ID
+    # of the SAME model (e.g. the provider's official quantized build, such
+    # as Qwen/Qwen3.8-27B-FP8 for Qwen/Qwen3.8-27B). ``name`` stays the
+    # canonical identity everywhere; ``weights`` is recorded alongside it in
+    # run metadata and in the advisory-cache key. Never a fallback: when the
+    # configured weights cannot be loaded the run fails.
+    weights: str | None = None
+    # Hub revision (branch, tag or commit) of ``weights`` (or ``name``); None = the default branch.
+    revision: str | None = None
+    # instruct: non-thinking structured-response generation (the default for
+    # the advisory task). thinking: the model reasons before answering; its
+    # reasoning is stripped before the response is parsed. Both are switched
+    # through the model's own chat template (``enable_thinking``); a model
+    # whose template has no such switch cannot run in thinking mode.
+    mode: Literal["instruct", "thinking"] = "instruct"
+    # Used in thinking mode only (never sent in instruct mode), and only for
+    # a chat template that accepts it; null sends none.
+    reasoning_effort: Literal["low", "medium", "xhigh"] | None = "medium"
+    # Thinking mode only: extra generation tokens on top of the answer
+    # budget below, for the reasoning that precedes the answer. A reply cut
+    # off inside its reasoning has no answer and goes through the normal
+    # correction/rejection path.
+    thinking_max_new_tokens: int = Field(default=4096, gt=0)
+    dtype: Literal["auto", "bfloat16", "float16", "float32"] = "auto"
+    # device: load every weight directly onto MARLA's resolved device (the
+    # top-level ``device`` setting). auto: let accelerate place the model
+    # (several GPUs, CPU offload).
+    device_map: Literal["device", "auto"] = "device"
+    # none: load the checkpoint as published (an already-quantized build,
+    # e.g. FP8, then runs with its own quantization config and kernels).
+    # fp8_dequantize: load a pre-quantized FP8 checkpoint and dequantize it
+    # to bf16 at load time -- no FP8 kernels needed, bf16 memory footprint.
+    # bitsandbytes_8bit/4bit: on-the-fly quantization (bitsandbytes must be
+    # installed).
+    quantization: Literal["none", "fp8_dequantize", "bitsandbytes_8bit", "bitsandbytes_4bit"] = "none"
+    generation: PlanMakerGenerationConfig = Field(default_factory=PlanMakerGenerationConfig)
     # Not in the spec's example configs; added because the local backend's
     # generation length is otherwise a fixed, uncontrollable 512 tokens per
     # call -- fine for a large production model, but a real cost driver for
@@ -457,6 +522,27 @@ class PlanMakerModelConfig(MarlaBaseModel):
     # this alone might provide) and uses whichever is larger. Default of
     # 512 preserves prior behavior for existing configs.
     max_new_tokens: int = 512
+
+    def inference_identity(self) -> dict:
+        """Everything about this model configuration that can change a
+        response to a given prompt -- recorded in run metadata and part of
+        the advisory-cache key, so responses of differently configured
+        models are never shared."""
+        identity = {
+            "name": self.name,
+            "weights": self.weights,
+            "revision": self.revision,
+            "backend": self.backend,
+            "mode": self.mode,
+            "reasoning_effort": self.reasoning_effort if self.mode == "thinking" else None,
+            "dtype": self.dtype,
+            "quantization": self.quantization,
+            "generation": self.generation.model_dump(mode="json"),
+            "max_new_tokens": self.max_new_tokens,
+        }
+        if self.mode == "thinking":
+            identity["thinking_max_new_tokens"] = self.thinking_max_new_tokens
+        return identity
 
 
 class PlanMakerKnowledgeConfig(MarlaBaseModel):
