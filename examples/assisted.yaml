@@ -169,6 +169,14 @@ consultation:
   # one retry to produce an exact-coverage JSON mapping; 0 would mean "no
   # second chances at all."
   max_schema_revisions: 3
+  # Send the Plan Maker the agent's last N executed actions with their
+  # observable outcomes (scoped to the consulted subnet). Off by default:
+  # requests are then exactly the history-free ones. See
+  # docs/configuration.rst, consultation.action_history.
+  action_history:
+    enabled: false
+    max_actions: 12
+    other_subnets: summary  # summary | omit
 
 rl_orchestrator:
   alias: rl_orchestrator

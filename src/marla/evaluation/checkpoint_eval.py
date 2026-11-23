@@ -34,7 +34,7 @@ from marla.evaluation.overrides import EvaluationOverrides
 from marla.evaluation.sampling import EVALUATION_RNG_SCHEME, EvaluationPolicyMode, EvaluationSampler
 from marla.learning.checkpoint import load_checkpoint
 from marla.learning.recurrent_policy import RecurrentPolicy
-from marla.learning.rollout import ConsultFn, EpisodeSummary, RolloutCollector, StepRecord
+from marla.learning.rollout import ConsultationOptions, ConsultFn, EpisodeSummary, RolloutCollector, StepRecord
 from marla.messaging.schemas import AdvisoryObjective
 from marla.runtime.device import DeviceRequest, resolve_device
 from marla.scenarios.uri import resolve_scenario_reference
@@ -221,6 +221,7 @@ async def evaluate_checkpoint(
         deterministic=mode is EvaluationPolicyMode.GREEDY,
         overrides=overrides,
         evaluation_sampler=sampler,
+        consultation_options=ConsultationOptions.from_config(config.consultation),
     )
     with torch.no_grad():
         records, summaries = await collector.collect(num_episodes * adapter.max_episode_steps)

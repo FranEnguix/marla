@@ -178,6 +178,10 @@ consultation:
   mode: learned
   cost: 0.10
   max_schema_revisions: 3
+  # Recent executed actions sent to the Plan Maker (off by default).
+  action_history:
+    enabled: false
+    max_actions: 12
 
 rl_orchestrator:
   alias: rl_orchestrator

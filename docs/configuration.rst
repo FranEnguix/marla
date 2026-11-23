@@ -526,6 +526,41 @@ consultation
 - ``max_schema_revisions`` (int >= 0, required when ``mode: learned``):
   how many correction attempts the Gatekeeper gives the Plan Maker before
   giving up and reporting ``schema_rejected`` back to the RL Orchestrator.
+- ``action_history`` (requires ``mode: learned``): the agent's recent
+  executed actions, sent with every advisory request.
+
+  - ``enabled`` (bool, default ``false``): ``false`` sends requests exactly
+    as before (no ``recent_actions`` field, prompt version unchanged).
+  - ``max_actions`` (int in [1, 64], default ``12``): the last N executed
+    actions of the current episode, oldest first.
+  - ``other_subnets`` (``summary`` | ``omit``, default ``summary``): how
+    actions outside the consulted subnet appear.
+
+  Each entry is built from what the agent observed, after the action's
+  transition (:meth:`marla.environment.action_context.EpisodeActionMemory.recent_actions`):
+  step, action ID and type, target host and subnet, success, the observable
+  failure category (``none``, ``connection_error``, ``permission_error``,
+  ``stochastic`` = NASimEmu's random failure, ``unspecified`` = failed with
+  no error flag), the visible changes it caused (host discovered, access
+  gained, services/OS/processes confirmed, sensitive target identified,
+  subnet scan completed) and whether anything visible changed
+  (``progress_detected``). It never contains hidden simulator state or
+  anything after the current decision, and it is reset at every episode
+  start and kept per environment stream. Scoping follows the consultation:
+  actions in the consulted subnet are listed in full, actions elsewhere
+  only as ``{step, scope: other_subnet, action_type, target_subnet,
+  success, progress_detected}``, and changes on hosts outside the consulted
+  subnet are only counted (``other_subnet_changes``). FINISH is never
+  listed (it ends the episode). The prompt gains a ``RECENT ACTIONS``
+  section that tells the model to treat the history as evidence, e.g. that
+  a failure on one host says nothing about the same exploit on another, and
+  that a stochastic failure or new information can justify a retry. Prompt
+  version: ``nasimemu-plan-maker-v4-hierarchical-stop+history-v1``; message
+  schema 1.5 (``AdvisoryRequestPayload.recent_actions``). The advisory-cache
+  key includes the exact history sent, so requests with different histories
+  never share a response. This is independent of
+  ``policy.action_history`` (the policy's own history features); both read
+  the same per-stream episode memory.
 
 Agent identities
 ~~~~~~~~~~~~~~~~

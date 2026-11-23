@@ -422,10 +422,34 @@ class PolicyConfig(MarlaBaseModel):
     action_history: ActionHistoryConfig = Field(default_factory=ActionHistoryConfig)
 
 
+class ConsultationActionHistoryConfig(MarlaBaseModel):
+    """The Plan Maker's view of the agent's recent executed actions (see
+    :meth:`marla.environment.action_context.EpisodeActionMemory.recent_actions`):
+    the last ``max_actions`` executed actions of the episode, oldest first,
+    with their observable outcomes -- never hidden simulator state. Scoped
+    like the rest of the request: actions in the consulted subnet in full,
+    others as a ``summary`` (action type, subnet, success, progress) or
+    ``omit``-ted. Independent of ``policy.action_history`` (the policy's own
+    history features), although both read the same observable record."""
+
+    enabled: bool = False
+    max_actions: int = Field(default=12, gt=0, le=64)
+    other_subnets: Literal["summary", "omit"] = "summary"
+
+
 class ConsultationConfig(MarlaBaseModel):
     mode: Literal["disabled", "learned"]
     cost: float = 0.0
     max_schema_revisions: int | None = None
+    # Disabled (the default) sends requests exactly as before; config_hash
+    # omits a disabled block.
+    action_history: ConsultationActionHistoryConfig = Field(default_factory=ConsultationActionHistoryConfig)
+
+    @model_validator(mode="after")
+    def _history_requires_consultation(self) -> "ConsultationConfig":
+        if self.mode == "disabled" and self.action_history.enabled:
+            raise ValueError("consultation.action_history.enabled requires consultation.mode: learned")
+        return self
 
     @model_validator(mode="after")
     def _learned_requires_fields(self) -> "ConsultationConfig":

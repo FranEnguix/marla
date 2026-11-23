@@ -77,6 +77,28 @@ class ConsultationResult:
     reasoning_tokens: int | None = None
 
 
+@dataclass(frozen=True)
+class ConsultationOptions:
+    """Optional context an assisted collector adds to each advisory request
+    (keyword arguments of ``consult_fn``, passed only when enabled, so a
+    ``consult_fn`` without them keeps working while they are off).
+
+    ``history_max_actions``: send the last N executed actions
+    (``consultation.action_history``); None sends none.
+    """
+
+    history_max_actions: int | None = None
+    history_other_subnets: str = "summary"
+
+    @classmethod
+    def from_config(cls, consultation) -> "ConsultationOptions":
+        history = consultation.action_history
+        return cls(
+            history_max_actions=history.max_actions if history.enabled else None,
+            history_other_subnets=history.other_subnets,
+        )
+
+
 # Subnet-scoped consultation (spec sections 2-9): ``legal_actions`` here is
 # already the SCOPED subset (that subnet's ordinary actions, never FINISH), and
 # ``observation`` is already the scoped {global_progress, local_hosts} dict
@@ -262,6 +284,9 @@ class StepRecord:
     plan_maker_output_tokens: int | None = None
     plan_maker_total_tokens: int | None = None
     plan_maker_reasoning_tokens: int | None = None
+    # Number of recent-action entries sent with this consultation; None when
+    # no history was sent (not queried, or consultation.action_history off).
+    plan_maker_history_length: int | None = None
     normalized_advice: list[float] | None = None
     beta: float | None = None
     alpha: float | None = None
@@ -372,6 +397,7 @@ class RolloutCollector:
         episode_id_offset: int = 0,
         env_index: int | None = None,
         evaluation_sampler: EvaluationSampler | None = None,
+        consultation_options: ConsultationOptions | None = None,
     ) -> None:
         """``episode_id_offset``/``env_index``: multi-environment PPO
         collection support (spec: the 2048-transition, 4-independent-
@@ -428,6 +454,7 @@ class RolloutCollector:
         self._episode_id_offset = episode_id_offset
         self._env_index = env_index
         self._evaluation_sampler = evaluation_sampler
+        self._consultation_options = consultation_options or ConsultationOptions()
 
         self._episode_id = episode_id_offset
         # Episode-local evidence/host-action memory of this one stream.
@@ -587,6 +614,10 @@ class RolloutCollector:
                 facts_after = extract_visible_host_facts(transition.state)
                 observed_outcome = observed_action_outcome(state, transition, facts_by_target, facts_after)
                 self._action_memory.record(selected, self._episode_steps, facts_after, observed_outcome)
+                self._action_memory.log_executed(
+                    selected, self._episode_steps, facts_by_target, facts_after, state, transition.state,
+                    observed_outcome,
+                )
 
             # A stop request arriving during this step's (possibly slow,
             # blocking) consultation makes this record the last one of the
@@ -670,6 +701,7 @@ class RolloutCollector:
                 plan_maker_output_tokens=decision["plan_maker_output_tokens"],
                 plan_maker_total_tokens=decision["plan_maker_total_tokens"],
                 plan_maker_reasoning_tokens=decision["plan_maker_reasoning_tokens"],
+                plan_maker_history_length=decision["plan_maker_history_length"],
                 normalized_advice=decision["normalized_advice"],
                 beta=decision["beta"],
                 alpha=decision["alpha"],
@@ -821,6 +853,7 @@ class RolloutCollector:
             "plan_maker_output_tokens": None,
             "plan_maker_total_tokens": None,
             "plan_maker_reasoning_tokens": None,
+            "plan_maker_history_length": None,
             "normalized_advice": None,
             "beta": None,
             "alpha": None,
@@ -879,6 +912,7 @@ class RolloutCollector:
         plan_maker_output_tokens: int | None = None
         plan_maker_total_tokens: int | None = None
         plan_maker_reasoning_tokens: int | None = None
+        plan_maker_history_length: int | None = None
         consulted_subnet: int | None = None
         consulted_action_indices: list[int] | None = None
         global_candidate_action_count: int | None = None
@@ -907,11 +941,22 @@ class RolloutCollector:
                 self._episode_steps, self._episode_id, consulted_subnet,
                 len(scope.consulted_actions), global_candidate_action_count,
             )
+            # Optional request context, built here from this stream's own
+            # episode memory (past actions only) and scoped to the consulted
+            # subnet like the observation.
+            request_context: dict = {}
+            options = self._consultation_options
+            if options.history_max_actions is not None:
+                request_context["recent_actions"] = self._action_memory.recent_actions(
+                    consulted_subnet, options.history_max_actions, options.history_other_subnets
+                )
+                plan_maker_history_length = len(request_context["recent_actions"])
             consult_start = time.monotonic()
             result = await self._consult_fn(
                 scope.consulted_actions, self._episode_id, self._episode_steps,
                 f"observation-{self._episode_id}-{self._episode_steps}",
                 scoped_observation, consulted_subnet, global_candidate_action_count,
+                **request_context,
             )
             logger.info(
                 "  step %d (episode %d): Plan Maker responded in %.1fs: %s",
@@ -1010,6 +1055,7 @@ class RolloutCollector:
             "plan_maker_output_tokens": plan_maker_output_tokens,
             "plan_maker_total_tokens": plan_maker_total_tokens,
             "plan_maker_reasoning_tokens": plan_maker_reasoning_tokens,
+            "plan_maker_history_length": plan_maker_history_length,
             "normalized_advice": final_decision.normalized_advice.detach().tolist()
             if final_decision.normalized_advice is not None
             else None,
@@ -1104,6 +1150,7 @@ async def run_evaluation_episodes(
     consultation_enabled: bool = False,
     consultation_cost: float = 0.0,
     consult_fn: ConsultFn | None = None,
+    consultation_options: ConsultationOptions | None = None,
 ) -> list[EpisodeSummary]:
     """Runs ``num_episodes`` deterministic (greedy) episodes with the
     current policy weights and reports their returns, contributing nothing
@@ -1140,6 +1187,7 @@ async def run_evaluation_episodes(
             consultation_cost=consultation_cost,
             consult_fn=consult_fn,
             deterministic=True,
+            consultation_options=consultation_options,
         )
         with torch.no_grad():
             _, summaries = await collector.collect(num_episodes * adapter.max_episode_steps)

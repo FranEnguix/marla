@@ -219,7 +219,11 @@ partial observability, not necessarily about attack competence.
     ``finish_selected``); and, for the assisted variant only (``null`` in the baseline): whether/how this step was
     queried, the request/response status and latency, base vs. Plan Maker
     vs. final top action, ``beta``/``alpha``, and whether accepted advice
-    changed the top action.
+    changed the top action. Token accounting:
+    ``plan_maker_input_tokens``/``plan_maker_output_tokens``/``plan_maker_total_tokens``,
+    ``plan_maker_reasoning_tokens`` (thinking mode only: the part of the
+    output spent reasoning) and ``plan_maker_history_length`` (number of
+    recent-action entries sent; ``null`` when no history was sent).
 
     **Subnet-scoped consultation** (``null`` whenever ``queried`` is
     false -- nothing was consulted, not a missing measurement):

@@ -24,6 +24,50 @@ from marla.messaging.schemas import AdvisoryActionDescriptor, AdvisoryObjective,
 # reward is described for context. Part of the advisory-cache key, so
 # responses cached under an earlier version are never reused.
 PROMPT_VERSION = "nasimemu-plan-maker-v4-hierarchical-stop"
+# Optional prompt sections append a suffix to the version of the prompt that
+# contains them (prompt_version_for); a request without them gets exactly the
+# PROMPT_VERSION prompt, byte for byte.
+HISTORY_PROMPT_SUFFIX = "+history-v1"
+
+
+def prompt_version_for(recent_actions: list | None) -> str:
+    """The version tag of the prompt actually built for a request."""
+    return PROMPT_VERSION + (HISTORY_PROMPT_SUFFIX if recent_actions is not None else "")
+
+
+_HISTORY_SECTION = """
+
+RECENT ACTIONS (the agent's own last {count} executed action(s), oldest first)
+Observable outcomes only: "success", the observable "failure_category"
+(none, connection_error, permission_error, stochastic = the action's random
+success draw failed, unspecified = failed with no error flag), the
+"visible_changes" it caused in the consulted subnet, and "progress_detected"
+(the visible observation changed). "other_subnet" entries are actions
+elsewhere in the network, summarized without details; "other_subnet_changes"
+counts changes outside the consulted subnet.
+{entries}
+Use this history as evidence, not as a rule:
+- An action that failed without changing anything, on a target where
+  nothing new has been observed since, is unlikely to succeed if repeated
+  unchanged -- but a stochastic failure with confirmed prerequisites, or
+  new information about the target, can justify retrying it.
+- A failure on one host says nothing about the same exploit on another
+  host: judge every host by its own confirmed services/OS/processes.
+- Do not recommend re-scanning information that is already visible or was
+  just revealed.
+- If the recent actions in this subnet show no observable progress, prefer
+  alternatives that have not been tried yet."""
+
+
+def render_history_section(recent_actions: list | None) -> str:
+    if recent_actions is None:
+        return ""
+    entries = [
+        entry.model_dump(mode="json", exclude_none=True) if hasattr(entry, "model_dump") else entry
+        for entry in recent_actions
+    ]
+    lines = "\n".join(json.dumps(entry, sort_keys=False) for entry in entries) or "(no action executed yet)"
+    return _HISTORY_SECTION.format(count=len(entries), entries=lines)
 
 _TEMPLATE = """You are the MARLA Plan Maker. You provide advisory confidence scores for
 a SUBSET of the currently legal NASimEmu actions. You do not execute actions.
@@ -61,7 +105,7 @@ Per-host state below lists only *confirmed* facts: a service, process, or
 OS name that is absent from a host's list has simply not been confirmed
 yet, never confirmed absent. Hosts outside the consulted subnet are not
 shown here.
-{local_hosts}
+{local_hosts}{history_section}
 
 CONSULTED CANDIDATE ACTIONS
 This is NOT the complete global action space -- only the consulted
@@ -106,8 +150,10 @@ def build_prompt(
     candidate_actions: list[AdvisoryActionDescriptor],
     consulted_subnet: int | None,
     global_candidate_action_count: int,
+    recent_actions: list | None = None,
 ) -> str:
-    """``observation`` is already the SCOPED ``{global_progress, local_hosts}``
+    """``recent_actions``: the request's scoped action history (None: no
+    history section at all). ``observation`` is already the SCOPED ``{global_progress, local_hosts}``
     dict (see ``marla.environment.consultation_scope.build_scoped_observation``)
     -- this function only renders it, it never filters/scopes anything
     itself, so the SPADE path and DirectConsultant can never disagree
@@ -128,6 +174,7 @@ def build_prompt(
         consulted_subnet=consulted_subnet,
         global_candidate_action_count=global_candidate_action_count,
         finish_reward_description=describe_finish_reward(objective.finish_reward),
+        history_section=render_history_section(recent_actions),
     )
 
 

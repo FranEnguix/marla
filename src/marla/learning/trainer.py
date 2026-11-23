@@ -44,6 +44,7 @@ from marla.monitoring.resources import ResourceMonitor
 from marla.learning.recurrent_policy import RecurrentPolicy
 from marla.learning.rollout import (
     EVAL_SEED_OFFSET,
+    ConsultationOptions,
     ConsultFn,
     EpisodeSummary,
     RolloutCollector,
@@ -337,6 +338,11 @@ async def run_training_loop(
     )
 
     adapters = adapter if isinstance(adapter, list) else [adapter]
+    # Optional advisory-request context (consultation.action_history, ...);
+    # all off without a config (bare unit-test call sites).
+    consultation_options = (
+        ConsultationOptions.from_config(config.consultation) if config is not None else ConsultationOptions()
+    )
     # Every collector shares run_id verbatim (never a per-stream suffix):
     # decisions.csv's own run_id column is documented elsewhere as a
     # per-RUN constant, not a per-row-varying value -- StepRecord.env_index
@@ -354,6 +360,7 @@ async def run_training_loop(
             stop_event=stop_event,
             episode_id_offset=env_episode_id_offset(i),
             env_index=i if len(adapters) > 1 else None,
+            consultation_options=consultation_options,
         )
         for i, env_adapter in enumerate(adapters)
     ]
@@ -671,6 +678,7 @@ async def run_training_loop(
                     consultation_enabled=consultation_enabled,
                     consultation_cost=consultation_cost,
                     consult_fn=consult_fn,
+                    consultation_options=consultation_options,
                 )
                 evaluation_seconds = time.monotonic() - evaluation_start
                 carbon_tracker.stop_task("evaluation")

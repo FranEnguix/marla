@@ -58,6 +58,17 @@ exact tensors (see :mod:`marla.learning.ppo`). The memory is owned by one
 ``RolloutCollector`` (one environment stream), reset at every episode start,
 and only updated after an action's transition, so it never contains future
 information.
+
+**Executed-action log** (Plan Maker history, ``consultation.action_history``).
+The same memory also keeps the episode's executed actions in order, each
+with its observable outcome (success flag and failure category from the
+auxiliary row, and the visible changes between the observations before and
+after it). :meth:`EpisodeActionMemory.recent_actions` renders the last N of
+them for one consultation, scoped to the consulted subnet: actions there are
+listed in full, actions elsewhere only as a summary (or omitted), and a
+change on a host outside the consulted subnet is only counted, never named.
+It is a separate output of the same observable source as the history
+features, configured independently of them.
 """
 
 from __future__ import annotations
@@ -140,6 +151,72 @@ class ObservedActionOutcome:
     # visible hosts, or the successfully-scanned-subnet record.
     productive: bool
     failure_category: FailureCategory
+
+
+@dataclass(frozen=True)
+class ExecutedAction:
+    """One executed (non-FINISH) action and what the agent observed about it.
+
+    ``changes`` are ``(host_key, description)`` pairs, ``host_key`` None for
+    a network-level change (a completed subnet scan); everything is derived
+    from the visible observations before and after the action."""
+
+    step: int
+    action_id: str
+    action_type: str
+    target_key: str | None
+    target_subnet: int | None
+    succeeded: bool
+    failure_category: FailureCategory
+    productive: bool
+    changes: tuple[tuple[str | None, str], ...]
+    # Subnet of each network-level change (a completed subnet scan), parallel
+    # to the network-level entries of ``changes``.
+    network_change_subnets: tuple[int, ...] = ()
+
+
+_ACCESS_LABEL = {0: "none", 1: "user", 2: "root"}
+
+
+def _access_label(access) -> str:
+    return _ACCESS_LABEL.get(int(access), str(int(access)))
+
+
+def observable_changes(
+    facts_before: dict[str, VisibleHostFacts],
+    facts_after: dict[str, VisibleHostFacts],
+    scanned_before: frozenset[int] | set[int],
+    scanned_after: frozenset[int] | set[int],
+) -> tuple[tuple[tuple[str | None, str], ...], tuple[int, ...]]:
+    """Visible differences between two observations, as ``(host_key or
+    None, description)`` pairs in a deterministic order, plus the subnets of
+    newly completed subnet scans. Only confirmed facts appear (NASimEmu
+    never clears one), so every description is an observed gain."""
+    changes: list[tuple[str | None, str]] = []
+    for key in sorted(facts_after):
+        after = facts_after[key]
+        before = facts_before.get(key)
+        if before is None:
+            changes.append((key, "host discovered"))
+            continue
+        if after.access != before.access:
+            changes.append((key, f"access {_access_label(before.access)} -> {_access_label(after.access)}"))
+        if after.reachable and not before.reachable:
+            changes.append((key, "became reachable"))
+        for label, now, then in (
+            ("services", after.known_services, before.known_services),
+            ("os", after.known_os, before.known_os),
+            ("processes", after.known_processes, before.known_processes),
+        ):
+            # A scenario may declare a placeholder name (``processes: [~]``).
+            new = sorted(str(name) for name in now - then if name is not None)
+            if new:
+                changes.append((key, f"{label} confirmed: {', '.join(new)}"))
+        if after.is_sensitive_target and not before.is_sensitive_target:
+            changes.append((key, "identified as sensitive target"))
+    new_scans = tuple(sorted(set(scanned_after) - set(scanned_before)))
+    changes.extend((None, f"subnet {subnet} scan completed") for subnet in new_scans)
+    return tuple(changes), new_scans
 
 
 @dataclass(frozen=True)
@@ -245,6 +322,8 @@ class EpisodeActionMemory:
         self.reset()
 
     def reset(self) -> None:
+        # Chronological executed-action log (Plan Maker history).
+        self._executed: list[ExecutedAction] = []
         self._information: dict[str, _HostInformation] = {}
         self._history: dict[str, _ActionHistory] = {}
         # (action_type, name) -> target keys where it failed without changing anything (metric only).
@@ -445,3 +524,78 @@ class EpisodeActionMemory:
         if descriptor.action_type in _REQUIREMENT_ACTION_TYPES and not outcome.succeeded and not outcome.productive:
             key = (descriptor.action_type, _action_name(descriptor))
             self._unproductive_failures.setdefault(key, set()).add(target)
+
+    # --- executed-action log (Plan Maker history) --------------------------------------------------------
+
+    def log_executed(
+        self,
+        descriptor: ActionDescriptor,
+        step: int,
+        facts_before: dict[str, VisibleHostFacts],
+        facts_after: dict[str, VisibleHostFacts],
+        state_before: EnvironmentState,
+        state_after: EnvironmentState,
+        outcome: ObservedActionOutcome,
+    ) -> None:
+        """Append one completed non-FINISH action (after its transition)."""
+        if descriptor.is_finish:
+            return
+        changes, scanned = observable_changes(
+            facts_before, facts_after, state_before.successfully_scanned_subnets,
+            state_after.successfully_scanned_subnets,
+        )
+        subnet = parse_host_target_key(descriptor.target_key)[0] if descriptor.target_key else None
+        self._executed.append(ExecutedAction(
+            step=step, action_id=descriptor.action_id, action_type=descriptor.action_type,
+            target_key=descriptor.target_key, target_subnet=subnet, succeeded=outcome.succeeded,
+            failure_category=outcome.failure_category, productive=outcome.productive, changes=changes,
+            network_change_subnets=scanned,
+        ))
+
+    @property
+    def executed_actions(self) -> tuple[ExecutedAction, ...]:
+        return tuple(self._executed)
+
+    def recent_actions(
+        self, consulted_subnet: int | None, max_actions: int, other_subnets: str = "summary"
+    ) -> list[dict]:
+        """The last ``max_actions`` executed actions, oldest first, as
+        advisory-request entries scoped to ``consulted_subnet`` (see the
+        module docstring). ``other_subnets``: ``summary`` lists actions
+        outside the consulted subnet without their action, host or changes;
+        ``omit`` drops them (the list may then be shorter)."""
+        entries: list[dict] = []
+        for action in self._executed[-max_actions:] if max_actions > 0 else []:
+            in_scope = consulted_subnet is not None and action.target_subnet == consulted_subnet
+            if not in_scope:
+                if other_subnets == "omit":
+                    continue
+                entries.append({
+                    "step": action.step, "scope": "other_subnet", "action_type": action.action_type,
+                    "target_subnet": action.target_subnet, "success": action.succeeded,
+                    "progress_detected": action.productive,
+                })
+                continue
+            visible, hidden = [], 0
+            network = iter(action.network_change_subnets)
+            for host, description in action.changes:
+                if host is None:
+                    subnet = next(network)
+                    in_subnet = subnet == consulted_subnet
+                else:
+                    in_subnet = parse_host_target_key(host)[0] == consulted_subnet
+                if in_subnet:
+                    visible.append(description if host is None else f"{host}: {description}")
+                else:
+                    hidden += 1
+            entry = {
+                "step": action.step, "scope": "consulted_subnet", "action_id": action.action_id,
+                "action_type": action.action_type, "target_host": action.target_key,
+                "target_subnet": action.target_subnet, "success": action.succeeded,
+                "failure_category": action.failure_category.value, "visible_changes": visible,
+                "progress_detected": action.productive,
+            }
+            if hidden:
+                entry["other_subnet_changes"] = hidden
+            entries.append(entry)
+        return entries

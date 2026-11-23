@@ -29,7 +29,7 @@ from marla.messaging.builders import build_message
 from marla.messaging.parsers import MessageValidationError, parse_json_body, parse_metadata
 from marla.messaging.schemas import MESSAGE_SCHEMA_VERSION, AdvisoryRequestPayload, MessageMetadata, MessageType
 from marla.models.plan_maker_backend import BackendResponse, PlanMakerBackend
-from marla.models.prompt import PROMPT_VERSION, build_correction_prompt, build_prompt
+from marla.models.prompt import build_correction_prompt, build_prompt, prompt_version_for
 from marla.models.response_parser import coerce_scores, extract_json_object
 
 logger = logging.getLogger(__name__)
@@ -62,11 +62,14 @@ class AdvisoryRequestHandler(CyclicBehaviour):
         prompt = build_prompt(
             retrieved, request.objective, request.observation, request.candidate_actions,
             request.consulted_subnet, request.global_candidate_action_count,
+            recent_actions=request.recent_actions,
         )
+        prompt_version = prompt_version_for(request.recent_actions)
 
-        agent.pending_prompts[request.request_id] = (prompt, legal_action_ids)
+        agent.pending_prompts[request.request_id] = (prompt, legal_action_ids, prompt_version)
         await agent.generate_and_respond(
-            self, request.run_id, request.request_id, prompt, [rule.id for rule in retrieved], legal_action_ids
+            self, request.run_id, request.request_id, prompt, [rule.id for rule in retrieved], legal_action_ids,
+            prompt_version,
         )
 
 
@@ -93,7 +96,7 @@ class CorrectionRequestHandler(CyclicBehaviour):
             logger.warning("No stored prompt for correction request_id=%s", metadata.request_id)
             return
         record_message_handled(metadata)
-        original_prompt, legal_action_ids = stored
+        original_prompt, legal_action_ids, prompt_version = stored
         legal_action_ids = body.get("legal_action_ids", legal_action_ids)
 
         corrected_prompt = build_correction_prompt(
@@ -103,7 +106,7 @@ class CorrectionRequestHandler(CyclicBehaviour):
             legal_action_ids=legal_action_ids,
         )
         await agent.generate_and_respond(
-            self, agent.run_id, metadata.request_id, corrected_prompt, [], legal_action_ids
+            self, agent.run_id, metadata.request_id, corrected_prompt, [], legal_action_ids, prompt_version
         )
 
 
@@ -137,7 +140,8 @@ class PlanMakerAgent(Agent):
         self.debug_dir = debug_dir
         self._debug_sequence = itertools.count(1)
 
-        self.pending_prompts: dict[str, tuple[str, list[str]]] = {}
+        # request_id -> (prompt, legal action IDs, prompt version), for corrections.
+        self.pending_prompts: dict[str, tuple[str, list[str], str]] = {}
         self.failure: Exception | None = None
 
     async def setup(self) -> None:
@@ -171,6 +175,7 @@ class PlanMakerAgent(Agent):
         prompt: str,
         retrieved_rule_ids: list[str],
         legal_action_ids: list[str],
+        prompt_version: str,
     ) -> None:
         logger.info("Plan Maker: generating response for request_id=%s (prompt: %d chars)...", request_id, len(prompt))
         try:
@@ -199,7 +204,7 @@ class PlanMakerAgent(Agent):
             "request_id": request_id,
             "scores": scores,
             "model_version": self.model_version,
-            "prompt_version": PROMPT_VERSION,
+            "prompt_version": prompt_version,
             "knowledge_version": self.knowledge_base.version,
             "inference_latency_ms": response.latency_ms,
             "retrieved_rule_ids": retrieved_rule_ids,

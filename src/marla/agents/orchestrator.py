@@ -226,8 +226,10 @@ class OrchestratorLifecycleBehaviour(OneShotBehaviour):
         observation: dict,
         consulted_subnet: int | None,
         global_candidate_action_count: int,
+        recent_actions: list[dict] | None = None,
     ) -> ConsultationResult:
-        """Matches ``learning.rollout.ConsultFn``'s signature. ``legal_actions``
+        """Matches ``learning.rollout.ConsultFn``'s signature (plus the
+        optional request context ``RolloutCollector`` adds when enabled). ``legal_actions``
         here is already the CONSULTED (scoped) subset -- built by
         ``RolloutCollector._decide`` via ``marla.environment.consultation_scope``
         before this is ever called; this method never filters/scopes
@@ -254,6 +256,7 @@ class OrchestratorLifecycleBehaviour(OneShotBehaviour):
             consulted_subnet=consulted_subnet,
             global_candidate_action_count=global_candidate_action_count,
             pending=agent.pending,
+            recent_actions=recent_actions,
         )
         scores = outcome.payload.scores if outcome.payload is not None else None
         return ConsultationResult(

@@ -25,9 +25,14 @@ from marla.knowledge.retriever import KnowledgeBase, retrieve_rules
 from marla.learning.rollout import ConsultationResult
 from marla.messaging.advisory_validation import AdvisoryValidationError, validate_advisory_response_body
 from marla.messaging.builders import new_id
-from marla.messaging.schemas import MESSAGE_SCHEMA_VERSION, AdvisoryActionDescriptor, AdvisoryObjective
+from marla.messaging.schemas import (
+    MESSAGE_SCHEMA_VERSION,
+    AdvisoryActionDescriptor,
+    AdvisoryActionHistoryEntry,
+    AdvisoryObjective,
+)
 from marla.models.plan_maker_backend import BackendResponse, PlanMakerBackend
-from marla.models.prompt import PROMPT_VERSION, build_correction_prompt, build_prompt
+from marla.models.prompt import build_correction_prompt, build_prompt, prompt_version_for
 from marla.models.response_parser import coerce_scores, extract_json_object
 
 
@@ -74,6 +79,7 @@ class DirectConsultant:
         observation: dict[str, Any],
         consulted_subnet: int | None,
         global_candidate_action_count: int,
+        recent_actions: list[dict[str, Any]] | None = None,
     ) -> ConsultationResult:
         """Matches ``learning.rollout.ConsultFn``'s signature. ``legal_actions``
         here is already the CONSULTED (scoped) subset and ``observation`` is
@@ -85,14 +91,21 @@ class DirectConsultant:
         consume whatever RolloutCollector already scoped).
         """
         legal_action_ids = [a.action_id for a in legal_actions]
+        # Validated exactly as the SPADE path validates its request payload.
+        history = (
+            [AdvisoryActionHistoryEntry.model_validate(entry) for entry in recent_actions]
+            if recent_actions is not None else None
+        )
+        prompt_version = prompt_version_for(history)
         cache_key = compute_cache_key(
             observation=observation,
             legal_action_ids=legal_action_ids,
             model_name=self._model_version,
             model_revision=self._model_revision,
-            prompt_version=PROMPT_VERSION,
+            prompt_version=prompt_version,
             knowledge_version=self._knowledge_base.version,
             objective=self._objective.model_dump(mode="json"),
+            recent_actions=[entry.model_dump(mode="json") for entry in history] if history is not None else None,
         )
         if self._cache is not None:
             cached = self._cache.get(cache_key)
@@ -116,12 +129,15 @@ class DirectConsultant:
         legal_action_type_set = {a.action_type for a in legal_actions}
         retrieved = retrieve_rules(self._knowledge_base, observation, legal_action_type_set)
         prompt = build_prompt(
-            retrieved, self._objective, observation, advisory_actions, consulted_subnet, global_candidate_action_count
+            retrieved, self._objective, observation, advisory_actions, consulted_subnet, global_candidate_action_count,
+            recent_actions=history,
         )
         expected_action_ids = set(legal_action_ids)
 
         request_id = new_id("request")
-        result = await self._run_correction_loop(prompt, legal_action_ids, expected_action_ids, request_id)
+        result = await self._run_correction_loop(
+            prompt, legal_action_ids, expected_action_ids, request_id, prompt_version
+        )
 
         if self._cache is not None:
             self._cache.put(
@@ -138,7 +154,8 @@ class DirectConsultant:
         return result
 
     async def _run_correction_loop(
-        self, prompt: str, legal_action_ids: list[str], expected_action_ids: set[str], request_id: str
+        self, prompt: str, legal_action_ids: list[str], expected_action_ids: set[str], request_id: str,
+        prompt_version: str,
     ) -> ConsultationResult:
         """Mirrors agents/gatekeeper.py: 1 initial attempt + up to
         max_schema_revisions corrections before reporting schema_rejected."""
@@ -161,7 +178,7 @@ class DirectConsultant:
                 "request_id": request_id,
                 "scores": scores,
                 "model_version": self._model_version,
-                "prompt_version": PROMPT_VERSION,
+                "prompt_version": prompt_version,
                 "knowledge_version": self._knowledge_base.version,
                 "inference_latency_ms": response.latency_ms,
                 "retrieved_rule_ids": [],

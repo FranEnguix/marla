@@ -87,6 +87,7 @@ async def send_advisory_request(
     consulted_subnet: int | None,
     global_candidate_action_count: int,
     pending: dict[str, "asyncio.Future"],
+    recent_actions: list[dict] | None = None,
 ) -> AdvisoryOutcome:
     """Send one advisory request and await its correlated response, indefinitely.
 
@@ -108,6 +109,7 @@ async def send_advisory_request(
         candidate_actions=candidate_actions,
         consulted_subnet=consulted_subnet,
         global_candidate_action_count=global_candidate_action_count,
+        recent_actions=recent_actions,
     )
 
     future: asyncio.Future = asyncio.get_event_loop().create_future()

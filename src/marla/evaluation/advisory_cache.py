@@ -38,10 +38,12 @@ def compute_cache_key(
     prompt_version: str,
     knowledge_version: str,
     objective: dict[str, Any] | None = None,
+    recent_actions: list[dict[str, Any]] | None = None,
 ) -> str:
     """``objective`` (the advisory objective, incl. its FINISH-reward spec) is part of the prompt,
     so it is part of the key: runs whose FINISH rewards differ never share cached responses.
-    Omitted (None) it leaves the key exactly as computed before the parameter existed."""
+    ``recent_actions`` (the request's action history) likewise. Omitted (None) either leaves
+    the key exactly as computed before the parameter existed."""
     payload = {
         "observation": observation,
         "legal_action_ids": sorted(legal_action_ids),
@@ -52,6 +54,10 @@ def compute_cache_key(
     }
     if objective is not None:
         payload["objective"] = objective
+    # The exact history supplied to the model (canonical JSON, entries in
+    # chronological order -- order matters, so it is not sorted).
+    if recent_actions is not None:
+        payload["recent_actions"] = recent_actions
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 

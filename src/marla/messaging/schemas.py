@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -29,7 +29,8 @@ from marla.config.models import (
 # (subnet-scoped consultation). 1.2: AdvisoryObjective.finish_reward (resolved FINISH-reward settings for the prompt).
 # 1.3: FinishRewardSpec reduced to the two per-target coefficients; candidate_actions never include FINISH.
 # 1.4: AdvisoryResponsePayload.reasoning_tokens (thinking-mode Plan Makers).
-MESSAGE_SCHEMA_VERSION = "1.4"
+# 1.5: AdvisoryRequestPayload.recent_actions (the agent's recent executed actions; None = not sent).
+MESSAGE_SCHEMA_VERSION = "1.5"
 
 
 class MessageType(str, Enum):
@@ -133,6 +134,27 @@ class AdvisoryActionDescriptor(BaseModel):
     parameters: dict[str, Any] = Field(default_factory=dict)
 
 
+class AdvisoryActionHistoryEntry(BaseModel):
+    """One executed action in an advisory request's ``recent_actions``
+    (see ``EpisodeActionMemory.recent_actions``). ``consulted_subnet``
+    entries carry the action, its target and observable outcome;
+    ``other_subnet`` entries are summaries only."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    step: int
+    scope: Literal["consulted_subnet", "other_subnet"]
+    action_type: str
+    target_subnet: int | None = None
+    success: bool
+    progress_detected: bool
+    action_id: str | None = None
+    target_host: str | None = None
+    failure_category: str | None = None
+    visible_changes: list[str] | None = None
+    other_subnet_changes: int | None = None
+
+
 class AdvisoryRequestPayload(BaseModel):
     """Subnet-scoped consultation (schema 1.1+): ``candidate_actions`` is the
     CONSULTED subset only (one subnet's ordinary actions; never FINISH, which the policy
@@ -158,6 +180,10 @@ class AdvisoryRequestPayload(BaseModel):
     candidate_actions: list[AdvisoryActionDescriptor]
     consulted_subnet: int | None = None
     global_candidate_action_count: int
+    # The agent's recent executed actions (schema 1.5); None when
+    # consultation.action_history is disabled -- the prompt is then exactly
+    # the history-free one.
+    recent_actions: list[AdvisoryActionHistoryEntry] | None = None
 
 
 class AdvisoryResponsePayload(BaseModel):
