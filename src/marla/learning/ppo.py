@@ -384,15 +384,20 @@ def _replay_chunk(
     )
 
 
-def stop_supervision_loss(stop_logits: Tensor, completed: Tensor, forced: Tensor) -> tuple[Tensor, int]:
+def stop_supervision_loss(
+    stop_logits: Tensor, completed: Tensor, forced: Tensor, eligible: Tensor | None = None
+) -> tuple[Tensor, int]:
     """``(mean(-log sigma(s)) over completed, non-forced decision states, count)``.
 
     Only states whose decision-time label says the objective is complete
     contribute (target FINISH); incomplete states contribute nothing -- no
     "never FINISH" target -- and a forced FINISH (no ordinary action) has no
     stop decision to supervise. 0 (with count 0) for a minibatch without such
-    a state."""
+    a state. ``eligible`` (optional) further restricts the supervised states
+    (``require_all_visible_hosts_compromised``)."""
     mask = completed.bool() & ~forced.bool()
+    if eligible is not None:
+        mask = mask & eligible.bool()
     count = int(mask.sum())
     if count == 0:
         return stop_logits.new_zeros(()), 0
@@ -904,8 +909,12 @@ def ppo_update(
     stop_supervision_term = torch.zeros((), device=device)
     stop_supervision_states = None
     if stop_supervision.enabled:
+        eligible = None
+        if stop_supervision.require_all_visible_hosts_compromised:
+            eligible = torch.tensor([r.all_visible_hosts_compromised_before_action for r in all_records],
+                                    dtype=torch.bool, device=device)
         stop_supervision_term, stop_supervision_states = stop_supervision_loss(
-            torch.cat(stop_logit_parts), completion_labels > 0.5, torch.cat(stop_forced_parts)
+            torch.cat(stop_logit_parts), completion_labels > 0.5, torch.cat(stop_forced_parts), eligible
         )
         _assert_finite("stop_supervision_loss", stop_supervision_term)
 

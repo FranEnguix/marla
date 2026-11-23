@@ -196,3 +196,28 @@ def test_threshold_changes_only_the_greedy_finish_rule():
     with pytest.raises(ValueError):
         RolloutCollector(NasimEmuAdapter(ONE_TARGET, 20), policy, run_id="r", base_seed=9,
                          deterministic_stop_threshold=0.3)  # a threshold without greedy evaluation
+
+
+def test_supervision_can_be_restricted_to_observably_complete_states():
+    logits = torch.tensor([0.0, 0.0, 0.0], requires_grad=True)
+    completed = torch.tensor([True, True, False])
+    forced = torch.zeros(3, dtype=torch.bool)
+    eligible = torch.tensor([True, False, True])  # every visible host compromised
+    loss, count = stop_supervision_loss(logits, completed, forced, eligible)
+    assert count == 1 and torch.isclose(loss, -F.logsigmoid(torch.tensor(0.0)))
+    loss.backward()
+    assert logits.grad[1] == 0 and logits.grad[2] == 0
+
+
+def test_records_mark_whether_every_visible_host_is_compromised():
+    config = _config(supervision={"enabled": True, "loss_coefficient": 0.1,
+                                  "require_all_visible_hosts_compromised": True})
+    policy, records = _records(config, steps=200)
+    assert any(r.all_visible_hosts_compromised_before_action for r in records)
+    assert not records[0].all_visible_hosts_compromised_before_action  # nothing compromised at the start
+    metrics = optimize(policy, torch.optim.Adam(policy.parameters(), lr=1e-3), records, [0.0] * len(records),
+                       [0.0] * len(records), config.policy.ppo, 8, 4, policy.device, random.Random(0))
+    eligible = sum(r.objective_satisfied_before_action and r.all_visible_hosts_compromised_before_action
+                   and not r.stop_selected for r in records)
+    assert sum(m["stop_supervision_states"] or 0 for m in metrics) <= 4 * eligible + 4 * sum(
+        r.objective_satisfied_before_action for r in records)

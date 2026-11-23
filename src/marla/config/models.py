@@ -397,6 +397,15 @@ class StopSupervisionConfig(MarlaBaseModel):
 
     enabled: bool = False
     loss_coefficient: float = Field(default=0.1, ge=0)
+    # Supervise only completed states whose observation already rules out
+    # remaining work: every visible host is compromised, so no host's
+    # sensitivity or access is still unknown. Without it, a completed state
+    # can look exactly like an incomplete one (e.g. one target rooted, the
+    # other host's sensitivity not yet visible), and the label then pushes
+    # p_stop towards P(complete | observation) there instead of the
+    # value-optimal choice -- observed as premature FINISH in the
+    # two-visible-hosts scenario (research/comparisons/marla_architecture_improvements).
+    require_all_visible_hosts_compromised: bool = False
 
 
 class StopHeadConfig(MarlaBaseModel):

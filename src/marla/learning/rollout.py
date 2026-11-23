@@ -234,6 +234,9 @@ class StepRecord:
     # one above (objective_satisfied_before_action).
     all_visible_sensitive_targets_rooted_before_action: bool | None = None
     has_visible_sensitive_target_before_action: bool = False
+    # Every currently visible host is compromised (decision time, visible-only);
+    # restricts completion-aware stopping supervision when configured.
+    all_visible_hosts_compromised_before_action: bool = False
     state_delta: StateDelta = field(default_factory=lambda: StateDelta(0, 0, 0, 0, AccessGain.NONE))
     # Set after collection, once the rollout's total step count is known
     # (mirrors EpisodeSummary.rollout below) -- None only for a StepRecord
@@ -612,6 +615,9 @@ class RolloutCollector:
             known_exploration_frontier_remaining_before_action = exploration.known_exploration_frontier_remaining
             all_visible_sensitive_targets_rooted_before_action = all_visible_sensitive_targets_rooted(facts_by_target)
             has_visible_sensitive_target_before_action = any(f.is_sensitive_target for f in facts_by_target.values())
+            all_visible_hosts_compromised_before_action = bool(facts_by_target) and all(
+                f.compromised for f in facts_by_target.values()
+            )
             # Evidence/history context from the same pre-action state and the
             # episode's past outcomes only; stored verbatim on the record.
             evidence_matrix = self._action_memory.evidence_matrix(legal_actions, facts_by_target, state)
@@ -785,6 +791,7 @@ class RolloutCollector:
                 known_exploration_frontier_remaining_before_action=known_exploration_frontier_remaining_before_action,
                 all_visible_sensitive_targets_rooted_before_action=all_visible_sensitive_targets_rooted_before_action,
                 has_visible_sensitive_target_before_action=has_visible_sensitive_target_before_action,
+                all_visible_hosts_compromised_before_action=all_visible_hosts_compromised_before_action,
                 state_delta=state_delta,
                 env_index=self._env_index,
             )

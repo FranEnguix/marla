@@ -504,6 +504,16 @@ policy
     reward is unchanged. Keep the coefficient small relative to the PPO
     terms. ``updates.csv``: ``stop_supervision_loss`` (before the
     coefficient) and ``stop_supervision_states`` (null when disabled).
+    ``require_all_visible_hosts_compromised`` (bool, default ``false``):
+    supervise only completed states in which every visible host is already
+    compromised. Under partial observability a completed state can look
+    exactly like an incomplete one (one target rooted, another host's
+    sensitivity not yet visible); supervising such states pushes ``p_stop``
+    towards ``P(complete | observation)`` rather than the value-optimal
+    choice, which produced premature FINISH in the two-visible-hosts
+    scenario (all 2-target realizations ended after the first target).
+    With the restriction, the label only reinforces FINISH where the
+    observation itself rules out remaining work.
 
   Deterministic calibration (evaluation only): greedy evaluation FINISHes
   when ``p_stop >= 0.5``.
