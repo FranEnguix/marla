@@ -506,14 +506,28 @@ policy
     coefficient) and ``stop_supervision_states`` (null when disabled).
     ``require_all_visible_hosts_compromised`` (bool, default ``false``):
     supervise only completed states in which every visible host is already
-    compromised. Under partial observability a completed state can look
-    exactly like an incomplete one (one target rooted, another host's
-    sensitivity not yet visible); supervising such states pushes ``p_stop``
-    towards ``P(complete | observation)`` rather than the value-optimal
-    choice, which produced premature FINISH in the two-visible-hosts
-    scenario (all 2-target realizations ended after the first target).
-    With the restriction, the label only reinforces FINISH where the
-    observation itself rules out remaining work.
+    compromised. This removes completed states that still show
+    uncompromised visible hosts. It does *not* remove the aliasing that
+    matters most. An incomplete state in which every visible host is
+    compromised and a target is still undiscovered looks exactly like a
+    supervised completed state.
+
+    Experimental status (``research/comparisons/marla_architecture_improvements``,
+    3 seeds per condition, 200 held-out realizations):
+
+    - With or without the restriction, supervision raised ``p_stop`` on
+      completed states, but also caused premature FINISH in every
+      multi-target scenario tested:
+
+      - two visible hosts: 0.70 successful FINISH vs. 1.0 without
+        supervision;
+      - multi-target: 0.29-0.55 vs. 0.98;
+      - scan-beneficial: 0.46-0.58 vs. 0.99.
+
+    - Single-target and pivot (one target) were unaffected.
+
+    Treat supervision as experimental and leave it disabled for missions
+    with more than one target.
 
   Deterministic calibration (evaluation only): greedy evaluation FINISHes
   when ``p_stop >= 0.5``.
@@ -522,6 +536,12 @@ policy
   changing the weights -- select it on validation realizations, never on
   the held-out test set, and report the 0.5 result alongside. The rule
   never reads the simulator's completion state.
+
+  In the study above, a policy trained without supervision on the
+  multi-target scenario was under-confident at 0.5. It completed the
+  mission but rarely chose FINISH, with greedy successful FINISH at 0.05.
+  Thresholds selected on validation (0.2-0.3) raised it to 0.97-1.0 in all
+  3 seeds.
 - ``action_evidence`` / ``action_history`` (each ``enabled``, bool, default
   ``false``): optional per-action context for the ordinary-action scorer,
   :math:`b_{t,i} = w^\top \tanh(W_z z_t + W_e e_{t,i} + W_x x_{t,i})`
@@ -762,8 +782,15 @@ Plan Maker agents
   occupies about 50 GiB of GPU memory. Without the optional
   ``flash-linear-attention`` and ``causal-conv1d`` packages, transformers
   runs its linear-attention layers through reference PyTorch code, and
-  generation was measured at roughly 9 tokens/s (one short advisory
-  answer: ~8 s).
+  generation was measured at roughly 9 tokens/s:
+
+  - one short advisory answer: about 8 s;
+  - a typical advisory response for a multi-host consultation (about 440
+    output tokens, instruct mode): 63-67 s;
+  - thinking mode (``reasoning_effort: low``): about 140 s per consultation.
+
+  Assisted training with this model is therefore far slower than with a
+  small development model.
 - ``prompt_version`` (str, required): free-text version tag, echoed back in
   every advisory response for reproducibility bookkeeping.
 - ``knowledge``:
