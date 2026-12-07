@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from pathlib import Path
 
 # codecarbon/optuna are optional extras (the `carbon`/`optuna` groups) --
 # "not installed" is the correct, expected value for a plain platform
@@ -15,6 +16,8 @@ _TRACKED_MODULES = (
     "pydantic",
     "typer",
     "nasimemu",
+    "transformers",
+    "accelerate",
     "codecarbon",
     "optuna",
 )
@@ -35,14 +38,55 @@ def python_version() -> str:
     return sys.version.split()[0]
 
 
-def git_commit() -> str | None:
-    """Best-effort current commit hash; ``None`` outside a git checkout."""
+def _git(args: list[str], cwd: Path | None) -> str | None:
     try:
         result = subprocess.run(
-            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=5, check=False
+            ["git", *args], capture_output=True, text=True, timeout=5, check=False, cwd=cwd
         )
     except (OSError, subprocess.SubprocessError):
         return None
     if result.returncode != 0:
         return None
-    return result.stdout.strip() or None
+    return result.stdout.strip()
+
+
+def source_directory() -> Path:
+    """Directory of the ``marla`` package that is actually imported -- which,
+    with ``PYTHONPATH`` pointing at another worktree, need not be the
+    current working directory's checkout."""
+    import marla
+
+    return Path(marla.__file__).resolve().parent
+
+
+def git_commit() -> str | None:
+    """Commit of the git checkout containing the *imported* ``marla``
+    package (``None`` outside a git checkout).
+
+    Earlier versions ran ``git rev-parse HEAD`` in the current working
+    directory, which recorded the launch directory's HEAD instead of the
+    executed code whenever ``PYTHONPATH`` selected another worktree.
+    """
+    return _git(["rev-parse", "HEAD"], source_directory()) or None
+
+
+def launch_directory_git_commit() -> str | None:
+    """HEAD of the current working directory's checkout (what ``git_commit``
+    used to record), kept for comparison only."""
+    return _git(["rev-parse", "HEAD"], None) or None
+
+
+def code_provenance() -> dict[str, object]:
+    """Which code is executing: the imported package path, its checkout's
+    commit and root, and whether tracked files differ from that commit
+    (untracked files are ignored, so gitignored experiment outputs inside
+    the checkout do not count)."""
+    source = source_directory()
+    status = _git(["status", "--porcelain", "--untracked-files=no"], source)
+    return {
+        "source_path": str(source),
+        "repository_root": _git(["rev-parse", "--show-toplevel"], source),
+        "git_commit": git_commit(),
+        "git_dirty": None if status is None else bool(status),
+        "launch_directory_git_commit": launch_directory_git_commit(),
+    }

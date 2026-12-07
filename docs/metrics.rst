@@ -45,6 +45,20 @@ Run directory contents
     start/end time, and final ``status`` (``completed`` \|
     ``stopped_by_user`` \| ``failed``).
 
+    ``git_commit`` is the commit of the checkout that the *imported*
+    ``marla`` package comes from, i.e. the executed code. This holds even
+    when ``PYTHONPATH`` selects another worktree than the launch
+    directory. ``code_provenance`` adds:
+
+    - ``source_path``: the imported package directory;
+    - ``repository_root``;
+    - ``git_dirty``: tracked files differ from that commit; untracked
+      files are ignored;
+    - ``launch_directory_git_commit``: the HEAD of the working directory.
+
+    Runs written before this change recorded the launch directory's HEAD
+    as ``git_commit`` and have no ``code_provenance`` block.
+
 ``episodes.csv``
     One row per episode -- both ordinary training episodes and, if
     ``metrics.eval_episodes > 0``, deterministic evaluation episodes

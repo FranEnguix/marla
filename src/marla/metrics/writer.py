@@ -63,7 +63,7 @@ from marla.messaging.telemetry import MessageEvent, MessageEventLog
 from marla.monitoring.resources import ResourceMonitor, ResourceSample, machine_report
 from marla.metrics.accumulators import ConsultationStats
 from marla.runtime.device import ResolvedDevice
-from marla.utils.versions import collect_dependency_versions, git_commit, python_version
+from marla.utils.versions import code_provenance, collect_dependency_versions, git_commit, python_version
 
 _EPISODES_FIELDS = [
     "run_id", "variant", "episode_id", "seed", "scenario", "goal_success", "nasimemu_return",
@@ -1296,7 +1296,11 @@ def _metadata_dict(
             else None
         ),
         "config_hash": config_hash(config),
+        # Commit of the checkout the imported marla package comes from (the
+        # executed code), plus its path, dirty status and the launch
+        # directory's HEAD -- see marla.utils.versions.code_provenance.
         "git_commit": git_commit(),
+        "code_provenance": code_provenance(),
         "start_time": start_time.isoformat(),
         "end_time": None,
         "status": status,
