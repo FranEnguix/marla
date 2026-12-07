@@ -31,6 +31,17 @@ generated token sequence at the last ``</think>`` before decoding
 parser. ``weights`` loads the canonical ``name`` from another location or
 registered ID; a load failure raises :class:`PlanMakerModelLoadError` and
 never falls back to a different model.
+
+Static key/value cache (``model.static_kv_cache``): with ``enabled`` the
+backend generates with ``cache_implementation="static"`` and one fixed
+``max_cache_len``, for which transformers compiles the per-token decoding
+step; the default dynamic cache runs it eagerly, and its per-token
+Python/kernel-launch overhead then dominates consultation latency. The
+compilation happens once, in a short warm-up generation at load time
+(``static_cache_warmup_seconds``), not inside the first consultation. A
+request that does not fit the fixed length is served with the dynamic cache
+and counted (``static_cache_fallbacks``). Compiled decoding is faster but not
+bitwise repeatable (see :class:`marla.config.models.StaticKVCacheConfig`).
 """
 
 from __future__ import annotations
@@ -141,6 +152,7 @@ class LocalTransformersBackend:
         device_map: str = "device",
         quantization: str = "none",
         generation: dict[str, Any] | None = None,
+        static_kv_cache: dict[str, Any] | None = None,
     ):
         # Imported lazily: transformers/torch model loading is heavy and only
         # needed when the local backend is actually selected (extra `local-lm`).
@@ -210,6 +222,15 @@ class LocalTransformersBackend:
             # its generation_config.json instead of letting them leak in.
             self._generation_kwargs = {"do_sample": False, "temperature": None, "top_p": None, "top_k": None}
 
+        static_kv_cache = static_kv_cache or {}
+        self._static_cache_len: int | None = (
+            int(static_kv_cache.get("max_cache_len", 8192)) if static_kv_cache.get("enabled") else None
+        )
+        self.static_cache_fallbacks = 0
+        self.static_cache_warmup_seconds: float | None = None
+        if self._static_cache_len is not None:
+            self._warm_up_static_cache()
+
     @classmethod
     def from_config(cls, model_config, device: DeviceRequest) -> "LocalTransformersBackend":
         return cls(
@@ -225,7 +246,31 @@ class LocalTransformersBackend:
             device_map=model_config.device_map,
             quantization=model_config.quantization,
             generation=model_config.generation.model_dump(),
+            static_kv_cache=model_config.static_kv_cache.model_dump(),
         )
+
+    def _static_cache_kwargs(self, input_length: int, max_new_tokens: int) -> dict[str, Any]:
+        """generate() arguments selecting the fixed-length static cache, or none
+        (dynamic cache) when disabled or when this request would not fit."""
+        if self._static_cache_len is None:
+            return {}
+        if input_length + max_new_tokens > self._static_cache_len:
+            self.static_cache_fallbacks += 1
+            return {}
+        return {"cache_implementation": "static", "max_cache_len": self._static_cache_len}
+
+    def _warm_up_static_cache(self) -> None:
+        """Compile the static-cache decoding step now (a few tokens of a short
+        prompt with the configured fixed length), not in the first consultation."""
+        start = time.monotonic()
+        inputs = self._tokenizer("warm-up", return_tensors="pt").to(self._model.device)
+        with self._torch.no_grad():
+            for _ in range(2):  # the second call confirms the compiled graph is reused
+                self._model.generate(
+                    **inputs, max_new_tokens=4, min_new_tokens=4, pad_token_id=self._tokenizer.eos_token_id,
+                    **self._generation_kwargs, cache_implementation="static", max_cache_len=self._static_cache_len,
+                )
+        self.static_cache_warmup_seconds = time.monotonic() - start
 
     async def generate(self, prompt: str, legal_action_ids: list[str]) -> BackendResponse:
         # See the module docstring: asyncio.to_thread hangs indefinitely for
@@ -266,6 +311,7 @@ class LocalTransformersBackend:
                 max_new_tokens=max_new_tokens,
                 pad_token_id=self._tokenizer.eos_token_id,
                 **self._generation_kwargs,
+                **self._static_cache_kwargs(input_length, max_new_tokens),
             )
 
         generated = output_ids[0][input_length:].tolist()

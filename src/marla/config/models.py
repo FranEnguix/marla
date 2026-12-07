@@ -598,6 +598,29 @@ class PlanMakerGenerationConfig(MarlaBaseModel):
         return self
 
 
+class StaticKVCacheConfig(MarlaBaseModel):
+    """Local backend only: decode with a pre-allocated (static) key/value cache of
+    a FIXED length instead of transformers' default dynamic cache. With a static
+    cache transformers compiles the per-token decoding step, which removes the
+    per-token Python/kernel-launch overhead that otherwise dominates generation
+    latency (measured 4x-12x faster decoding on an H100). The length is fixed so
+    the step is compiled once -- at load, by a short warm-up generation -- rather
+    than once per distinct request length. A request whose prompt plus generation
+    budget exceeds ``max_cache_len`` is served with the dynamic cache instead
+    (counted in the backend's ``static_cache_fallbacks``).
+
+    Trade-off: compiled decoding is NOT bitwise repeatable. Greedy responses to
+    the same prompt can differ slightly between calls (typically a few score
+    values), whereas the default dynamic cache is repeatable. MARLA stays
+    consistent either way -- PPO replays the stored advice verbatim and the
+    advisory cache returns the first stored response -- but a re-run will not
+    reproduce the exact same advice. Off by default."""
+
+    enabled: bool = False
+    # prompt tokens + max new tokens (+ thinking tokens) of the longest request served statically
+    max_cache_len: int = Field(default=8192, gt=0)
+
+
 class PlanMakerModelConfig(MarlaBaseModel):
     backend: Literal["local", "remote"]
     name: str = DEFAULT_PLAN_MAKER_MODEL
@@ -650,6 +673,7 @@ class PlanMakerModelConfig(MarlaBaseModel):
     # this alone might provide) and uses whichever is larger. Default of
     # 512 preserves prior behavior for existing configs.
     max_new_tokens: int = 512
+    static_kv_cache: StaticKVCacheConfig = Field(default_factory=StaticKVCacheConfig)
 
     def inference_identity(self) -> dict:
         """Everything about this model configuration that can change a
@@ -670,6 +694,12 @@ class PlanMakerModelConfig(MarlaBaseModel):
         }
         if self.mode == "thinking":
             identity["thinking_max_new_tokens"] = self.thinking_max_new_tokens
+        if self.static_kv_cache.enabled:
+            # Recorded (and part of the advisory-cache key) only when enabled, so the
+            # identity of every existing configuration is unchanged. Compiled static-cache
+            # decoding is a different (and not bitwise repeatable) numerical path, so its
+            # responses are never shared with those of the default dynamic cache.
+            identity["static_kv_cache"] = self.static_kv_cache.model_dump(mode="json")
         return identity
 
 

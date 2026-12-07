@@ -117,7 +117,7 @@ def _v0_10_0_config_hash(config) -> str:
     (or unset), so it is dropped here too: policy.action_evidence/
     action_history/information_gain/query_gate, policy.stop_head.supervision/
     exploration_features, policy.ppo.stop_entropy_coefficient, consultation.action_history/
-    subnet_discouragement, warm_start."""
+    subnet_discouragement, warm_start, a Plan Maker model's static_kv_cache."""
     import hashlib
     import json
 
@@ -133,6 +133,8 @@ def _v0_10_0_config_hash(config) -> str:
     for block in ("action_history", "subnet_discouragement"):
         assert dumped["consultation"].pop(block)["enabled"] is False
     assert dumped.pop("warm_start") == {"checkpoint": None}
+    for agent in dumped.get("agents") or []:
+        assert agent["model"].pop("static_kv_cache")["enabled"] is False
     return hashlib.sha256(json.dumps(dumped, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 

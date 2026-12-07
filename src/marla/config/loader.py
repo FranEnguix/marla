@@ -145,7 +145,7 @@ def config_hash(config: Config) -> str:
     and ``policy.information_gain`` and ``policy.query_gate`` (and
     ``policy.stop_head.supervision`` and ``policy.stop_head.exploration_features``
     and an unset ``policy.ppo.stop_entropy_coefficient``, and ``warm_start`` without a
-    checkpoint) are likewise dropped while disabled
+    checkpoint, and a Plan Maker model's ``static_kv_cache``) are likewise dropped while disabled
     (their default), so configs written before these blocks existed keep
     their hash.
     """
@@ -170,5 +170,9 @@ def config_hash(config: Config) -> str:
             del dumped["consultation"][block]
     if dumped.get("warm_start") == {"checkpoint": None}:
         del dumped["warm_start"]
+    for agent in dumped.get("agents") or []:
+        model = agent.get("model") or {}
+        if (model.get("static_kv_cache") or {}).get("enabled") is False:
+            del model["static_kv_cache"]
     canonical = json.dumps(dumped, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()

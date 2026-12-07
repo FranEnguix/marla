@@ -825,6 +825,27 @@ Plan Maker agents
     per-request minimum from the actual number and length of legal action
     IDs and uses whichever is larger (see
     :class:`marla.models.local_backend.LocalTransformersBackend`).
+  - ``static_kv_cache`` (local backend): ``enabled`` (bool, default
+    ``false``) and ``max_cache_len`` (int > 0, default ``8192``; the
+    longest prompt plus generation budget served this way). Enabled, the
+    backend generates with transformers' static key/value cache of that
+    fixed length, for which transformers compiles the per-token decoding
+    step (CUDA graphs). Generation latency is otherwise dominated by
+    per-token Python and kernel-launch overhead, so the effect is large:
+    on one H100, decoding went from about 9 to 36 tokens/s for
+    Qwen3.8-27B (FP8 build, ``fp8_dequantize``) and from about 14 to 170
+    tokens/s for Qwen2.5-1.5B. The step is compiled once by a short
+    warm-up generation when the model loads (tens of seconds for a small
+    model, a few minutes for a 27B one), not inside the first
+    consultation. A request longer than ``max_cache_len`` uses the dynamic
+    cache (counted in the backend's ``static_cache_fallbacks``).
+    **Trade-off:** compiled decoding is not bitwise repeatable -- greedy
+    responses to the same prompt can differ slightly between calls
+    (typically a few score values), whereas the default dynamic cache is
+    repeatable. PPO replay (stored advice) and the advisory cache (first
+    stored response) stay consistent, but a re-run does not reproduce the
+    exact same advice. The setting is part of the model's inference
+    identity (and advisory-cache key) only when enabled.
 
   Resources: Qwen3.8-27B has 27.8 B parameters (about 56 GB in bf16). On
   one 94 GB H100 its FP8 build loaded with ``quantization: fp8_dequantize``

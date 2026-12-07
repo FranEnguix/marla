@@ -229,6 +229,8 @@ def _fake_backend(mode: str, generated: list[int], effort: str | None = "medium"
     backend._generation_kwargs = {"do_sample": False, "temperature": None, "top_p": None, "top_k": None}
     if generation is not None:
         backend._generation_kwargs = generation
+    backend._static_cache_len = None
+    backend.static_cache_fallbacks = 0
     return backend
 
 
@@ -287,6 +289,7 @@ def test_factory_passes_every_model_setting(monkeypatch):
     assert captured["reasoning_effort"] == "xhigh" and captured["dtype"] == "bfloat16"
     assert captured["device_map"] == "auto" and captured["device"] == "gpu"
     assert captured["generation"] == {"do_sample": True, "temperature": 0.6, "top_p": None, "top_k": None}
+    assert captured["static_kv_cache"] == {"enabled": False, "max_cache_len": 8192}
 
 
 def test_unloadable_model_fails_instead_of_substituting(monkeypatch):
@@ -366,3 +369,78 @@ def test_fp8_dequantize_requests_dequantized_loading(monkeypatch):
     )
     config = captured["quantization_config"]
     assert type(config).__name__ == "FineGrainedFP8Config" and config.dequantize is True
+
+
+# --- static key/value cache ----------------------------------------------------------------------------
+
+
+def test_static_kv_cache_is_off_by_default_and_absent_from_the_identity():
+    model = PlanMakerModelConfig(backend="local")
+    assert model.static_kv_cache.enabled is False
+    assert "static_kv_cache" not in model.inference_identity()
+    enabled = PlanMakerModelConfig(backend="local", static_kv_cache={"enabled": True, "max_cache_len": 4096})
+    assert enabled.inference_identity()["static_kv_cache"] == {"enabled": True, "max_cache_len": 4096}
+    with pytest.raises(ValueError):
+        PlanMakerModelConfig(backend="local", static_kv_cache={"enabled": True, "max_cache_len": 0})
+
+
+def test_static_kv_cache_reaches_generate_with_its_fixed_length():
+    backend = _fake_backend("instruct", [10, 13, 11])
+    backend._static_cache_len = 2048
+    asyncio.run(backend.generate("prompt", ["a"]))
+    kwargs = backend._model.generate_kwargs
+    assert kwargs["cache_implementation"] == "static" and kwargs["max_cache_len"] == 2048
+    assert backend.static_cache_fallbacks == 0
+
+
+def test_a_request_too_long_for_the_static_cache_uses_the_dynamic_cache():
+    backend = _fake_backend("instruct", [10, 13, 11])
+    backend._static_cache_len = 3 + 10  # the 3 prompt tokens plus fewer than the 64-token budget
+    asyncio.run(backend.generate("prompt", ["a"]))
+    assert "cache_implementation" not in backend._model.generate_kwargs
+    assert backend.static_cache_fallbacks == 1
+
+
+def test_disabled_static_kv_cache_sends_no_cache_arguments():
+    backend = _fake_backend("instruct", [10, 13, 11])
+    asyncio.run(backend.generate("prompt", ["a"]))
+    assert not {"cache_implementation", "max_cache_len"} & set(backend._model.generate_kwargs)
+
+
+def test_static_kv_cache_is_compiled_by_a_warm_up_at_load(monkeypatch):
+    import transformers
+
+    calls = []
+
+    class Tokenizer(_FakeTokenizer):
+        def __call__(self, text, return_tensors=None):
+            return SimpleNamespace(to=lambda device: {"input_ids": torch.tensor([[1, 2]]), "attention_mask": torch.ones(1, 2)})
+
+    class Model(_FakeModel):
+        def eval(self):
+            return self
+
+        def generate(self, input_ids, attention_mask, **kwargs):
+            calls.append(kwargs)
+            return torch.tensor([input_ids[0].tolist() + [13] * kwargs["max_new_tokens"]])
+
+    monkeypatch.setattr(transformers, "AutoTokenizer", SimpleNamespace(from_pretrained=lambda *a, **k: Tokenizer()))
+    monkeypatch.setattr(transformers, "AutoModelForCausalLM", SimpleNamespace(from_pretrained=lambda *a, **k: Model([])))
+    backend = LocalTransformersBackend(model_name="Qwen/Qwen3.8-27B", device="cpu",
+                                       static_kv_cache={"enabled": True, "max_cache_len": 1024})
+    assert len(calls) == 2 and all(c["cache_implementation"] == "static" and c["max_cache_len"] == 1024 for c in calls)
+    assert backend.static_cache_warmup_seconds is not None and backend.static_cache_fallbacks == 0
+    calls.clear()
+    LocalTransformersBackend(model_name="Qwen/Qwen3.8-27B", device="cpu")
+    assert calls == []
+
+
+def test_config_hash_ignores_a_disabled_static_kv_cache_and_includes_an_enabled_one():
+    from marla.config.loader import config_hash, parse_config
+
+    data = yaml.safe_load((REPO / "examples/assisted.yaml").read_text())
+    base = config_hash(parse_config(data))
+    data["agents"][0]["model"]["static_kv_cache"] = {"enabled": False, "max_cache_len": 8192}
+    assert config_hash(parse_config(data)) == base
+    data["agents"][0]["model"]["static_kv_cache"] = {"enabled": True}
+    assert config_hash(parse_config(data)) != base
