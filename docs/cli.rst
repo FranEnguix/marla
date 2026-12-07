@@ -201,6 +201,45 @@ Everything goes to one flat ``plots/scenarios/`` directory
 (``RUN/plots/scenarios/`` with ``--run-dir``) with a single
 ``manifest.json``. See :doc:`scenario_visualization`.
 
+``marla scenario audit``
+--------------------------
+
+.. code-block:: text
+
+   marla scenario audit SCENARIO... [--seeds 0-999] --output-dir DIR [--reproducibility-seeds 20]
+
+Realizes every seed through the real generator (``NasimEmuAdapter.reset``,
+including zero-target regeneration) and writes ``DIR/<scenario>.json``
+(:mod:`marla.scenario.diversity`):
+
+- diversity: distinct realizations (full ground truth) and distinct
+  structures (subnets, connectivity, target positions), their growth with
+  the number of seeds, and the host-count, target-count, OS, subnet-
+  permutation and regeneration distributions;
+- per address (``host-<subnet>-<index>``, as the agent sees it) and per
+  YAML role (source subnet, index): presence rate, P(OS), P(service),
+  P(process), P(sensitive), the most frequent service, distinct service
+  sets and their entropy, and exploitability (an exploit is *applicable*
+  when its service is present and its OS matches): P(exploit applicable),
+  distinct applicable-exploit sets and their entropy, P(several
+  applicable exploits), P(no applicable exploit), and the entropy of the
+  full host configuration; per-role subnet sizes; target counts of
+  first-attempt vs. regenerated realizations;
+- host-identity predictors: held-out accuracy (fit on even seeds, scored
+  on odd seeds) of predicting sensitivity, OS or the full configuration
+  from the address, from the role, and from nothing (global majority),
+  and of always choosing the most common applicable exploit per address
+  (scored by whether it is applicable). A large address lift means a
+  policy could memorize hosts by address;
+- reproducibility: the first N seeds must realize identically when
+  repeated, from fresh realizers, in reverse order, interleaved with
+  another stream, after steps of another episode, and under other
+  ``PYTHONHASHSEED`` values.
+
+Exits 1 if a scenario cannot be realized or a reproducibility check fails.
+Everything reported is hidden ground truth for offline analysis; none of
+it reaches the policy.
+
 ``marla validate``
 --------------------
 

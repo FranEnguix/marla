@@ -76,7 +76,19 @@ experiment
 - ``phase``: ``training`` (default) or ``evaluation``. Reserved for a
   future evaluation-only run mode; not yet consumed by the runtime.
 - ``seed`` (int, required): base random seed. Episode seeds increment from
-  this value as training progresses (see :class:`marla.learning.rollout.RolloutCollector`).
+  this value as training progresses (see :class:`marla.learning.rollout.RolloutCollector`):
+  environment stream ``i`` plays scenario seeds ``seed + i * 10_000_000 + k``
+  for its ``k``-th episode. Runs with *nearby* seeds therefore train on
+  almost the same sequence of scenario realizations, shifted by
+  ``|seed_a - seed_b|`` episodes: in
+  ``research/comparisons/marla_exploration_and_efficiency`` the runs seeded
+  11, 12 and 13 shared 90-99.9 % of their training episode seeds, so they
+  differed in initialization and action sampling but hardly in training
+  data. For independent replicates, space seeds by more than the number of
+  episodes a stream plays (e.g. 100003, 200003, 300003; keep them below
+  ``10_000_000`` so they cannot reach another stream's range). Evaluation
+  seeds (``1_000_000_000 + i`` for periodic evaluation) never overlap
+  training seeds.
 
 execution
 ~~~~~~~~~

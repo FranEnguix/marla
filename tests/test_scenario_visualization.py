@@ -160,13 +160,18 @@ def test_invalid_seeds_are_rejected(seed):
 
 def test_ground_truth_reader_is_never_imported_by_policy_code():
     """The realization reader exposes hidden simulator state; only the
-    offline figure code and its CLI entry points may use it."""
+    offline figure code, the offline diversity audit and their CLI entry
+    points may use it -- and the audit itself only from the CLI."""
     src = REPO / "src" / "marla"
-    allowed = {src / "environment" / "scenario_realization.py", src / "cli.py", src / "scenario_cli.py"}
+    allowed = {src / "environment" / "scenario_realization.py", src / "cli.py", src / "scenario_cli.py",
+               src / "scenario" / "diversity.py"}
     allowed |= set((src / "visualization").glob("*.py"))
     pattern = re.compile(r"^\s*(from|import)\s+marla\.environment\.scenario_realization\b", re.MULTILINE)
     importers = {p for p in src.rglob("*.py") if pattern.search(p.read_text(encoding="utf-8"))}
     assert importers and importers <= allowed, sorted(str(p) for p in importers - allowed)
+    audit = re.compile(r"(from|import)\s+marla\.scenario\.diversity\b")
+    audit_importers = {p for p in src.rglob("*.py") if audit.search(p.read_text(encoding="utf-8"))}
+    assert audit_importers <= {src / "scenario_cli.py", src / "scenario" / "diversity.py"}, sorted(map(str, audit_importers))
 
 
 # ------------------------------------------------------------- default view

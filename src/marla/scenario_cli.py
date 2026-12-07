@@ -440,3 +440,52 @@ def plot_batch(
     _report_batch(result, output_dir)
     if result.unreconstructed:
         raise typer.Exit(code=1)
+
+
+@scenario_app.command("audit")
+def audit(
+    scenarios: list[str] = typer.Argument(..., help="Scenario YAML files or marla://<name> references."),
+    seeds: str = typer.Option("0-999", "--seeds", help="Seeds to realize, e.g. 0-999 or 11,12,20-22."),
+    output_dir: Path = typer.Option(..., "--output-dir", "-o", help="Directory for <scenario>.json reports."),
+    reproducibility_seeds: int = typer.Option(
+        20, "--reproducibility-seeds", help="Seeds (the first N of --seeds) used by the reproducibility checks; 0 skips."
+    ),
+) -> None:
+    """Diversity and randomization audit of SCENARIOS over a seed range
+    (see :mod:`marla.scenario.diversity`): distinct realizations, per-address
+    attribute distributions and entropies, host-identity predictors, and
+    reproducibility checks. Writes one JSON report per scenario; exits 1 if
+    a scenario cannot be realized or a reproducibility check fails."""
+    from marla.scenario.diversity import audit_realizations, check_reproducibility, realize_all
+    from marla.visualization.scenario_figures import parse_seed_list
+
+    try:
+        seed_list = parse_seed_list(seeds)
+    except ValueError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=2) from exc
+    output_dir.mkdir(parents=True, exist_ok=True)
+    failed = False
+    for reference in scenarios:
+        path = _resolve_cli_scenario_argument(reference)
+        out = output_dir / f"{path.name.removesuffix('.yaml')}.json"
+        try:
+            report = {"scenario_path": str(path), **audit_realizations(realize_all(path, seed_list))}
+        except (ValueError, RuntimeError) as exc:  # e.g. a scenario that never generates a target
+            out.write_text(json.dumps({"scenario_path": str(path), "error": str(exc)}, indent=2), encoding="utf-8")
+            typer.secho(f"{path.name}: cannot be realized: {exc}", fg=typer.colors.RED, err=True)
+            failed = True
+            continue
+        if reproducibility_seeds > 0:
+            report["reproducibility"] = check_reproducibility(path, seed_list[:reproducibility_seeds])
+            failed |= not report["reproducibility"]["all_passed"]
+        out.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        predictors = report["identity_predictors"]
+        typer.echo(
+            f"{path.name}: {report['distinct_realizations']}/{report['realizations']} distinct realizations, "
+            f"{report['distinct_topologies']} structures; address->sensitive lift "
+            f"{predictors['sensitive']['lift']:+.3f}; reproducible="
+            f"{report.get('reproducibility', {}).get('all_passed', 'skipped')} -> {out}"
+        )
+    if failed:
+        raise typer.Exit(code=1)
