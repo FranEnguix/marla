@@ -117,7 +117,7 @@ def _v0_10_0_config_hash(config) -> str:
     (or unset), so it is dropped here too: policy.action_evidence/
     action_history/information_gain/query_gate, policy.stop_head.supervision/
     exploration_features, policy.ppo.stop_entropy_coefficient, consultation.action_history/
-    subnet_discouragement."""
+    subnet_discouragement, warm_start."""
     import hashlib
     import json
 
@@ -132,6 +132,7 @@ def _v0_10_0_config_hash(config) -> str:
     assert dumped["policy"]["ppo"].pop("stop_entropy_coefficient") is None
     for block in ("action_history", "subnet_discouragement"):
         assert dumped["consultation"].pop(block)["enabled"] is False
+    assert dumped.pop("warm_start") == {"checkpoint": None}
     return hashlib.sha256(json.dumps(dumped, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 

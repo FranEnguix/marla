@@ -255,6 +255,9 @@ def run(
     if resume is not None and config.execution.mode != "local":
         typer.secho("--resume is only supported in local mode", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1)
+    if config.warm_start.checkpoint is not None and config.execution.mode != "local":
+        typer.secho("warm_start is only supported in local mode", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
 
     if config.execution.mode == "local":
         import math
@@ -315,6 +318,14 @@ def run(
             typer.echo("XMPP: embedded pyjabber server (localhost:5222), started by this process.")
         else:
             typer.echo("XMPP: external server (embedded server disabled); agents connect to their JID domains.")
+        if resume is None and config.warm_start.checkpoint is not None:
+            from marla.runtime.local import resolve_warm_start_path
+
+            warm_start_source = resolve_warm_start_path(config, config_path.parent)
+            if not warm_start_source.is_file():
+                typer.secho(f"warm_start.checkpoint not found: {warm_start_source}", fg=typer.colors.RED, err=True)
+                raise typer.Exit(code=1)
+            typer.echo(f"Warm start from {warm_start_source} (fresh optimizer; this run's step budget counts only its own steps).")
         start_time = datetime.now(timezone.utc)
         # Spec section 2: resolved config, provisional metadata.json, and
         # every metrics CSV's header row exist before a single environment

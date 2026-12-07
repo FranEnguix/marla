@@ -83,6 +83,12 @@ Runs an experiment.
   hierarchical stop head (``policy_representation_version`` < 5) cannot be
   loaded at all (:class:`marla.learning.checkpoint.PolicyRepresentationMismatchError`).
   Evaluation loads never check reward semantics.
+- ``warm_start.checkpoint`` (config, local mode only; see :doc:`configuration`):
+  a fresh run initialized from another run's policy weights -- shared
+  parameters copied and checked, consultation-specific ones newly
+  initialized, fresh optimizer and counters, ``warm_start.json`` written to
+  the run directory. ``marla run`` refuses a missing checkpoint before any
+  agent starts.
 
 Before any agent -- RL Orchestrator, Gatekeeper, Plan Maker, or the
 embedded XMPP server -- is started, ``marla run`` resolves the configured

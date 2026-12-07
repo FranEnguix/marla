@@ -720,6 +720,21 @@ class ReproducibilityConfig(MarlaBaseModel):
     deterministic_torch: bool = True
 
 
+class WarmStartConfig(MarlaBaseModel):
+    """Initialize a new training run from another run's trained policy
+    (marla.learning.warm_start): every parameter shared with the source
+    checkpoint is copied (shapes and architecture must match; nothing is
+    silently skipped), consultation-specific parameters (Query Gate, trust
+    head, advice scale) absent from the source keep their fresh
+    initialization. Not a resume: optimizer, LR scheduler, RNG and
+    step/update counters start fresh, and the run's step budget counts only
+    its own steps. ``checkpoint``: path to the source ``checkpoint.pt``
+    (relative paths resolve against the config file's directory); ``None``
+    (the default) trains from random initialization."""
+
+    checkpoint: str | None = None
+
+
 class CarbonConfig(MarlaBaseModel):
     """Per-agent energy/CO2-equivalent emissions tracking
     (:mod:`marla.monitoring.carbon`, CodeCarbon-backed). ``enabled``
@@ -767,6 +782,7 @@ class Config(MarlaBaseModel):
     metrics: MetricsConfig = Field(default_factory=MetricsConfig)
     reproducibility: ReproducibilityConfig = Field(default_factory=ReproducibilityConfig)
     carbon: CarbonConfig = Field(default_factory=CarbonConfig)
+    warm_start: WarmStartConfig = Field(default_factory=WarmStartConfig)
 
     @model_validator(mode="after")
     def _check_schema_version(self) -> "Config":

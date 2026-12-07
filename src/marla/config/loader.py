@@ -144,7 +144,8 @@ def config_hash(config: Config) -> str:
     ``consultation.action_history``/``consultation.subnet_discouragement``
     and ``policy.information_gain`` and ``policy.query_gate`` (and
     ``policy.stop_head.supervision`` and ``policy.stop_head.exploration_features``
-    and an unset ``policy.ppo.stop_entropy_coefficient``) are likewise dropped while disabled
+    and an unset ``policy.ppo.stop_entropy_coefficient``, and ``warm_start`` without a
+    checkpoint) are likewise dropped while disabled
     (their default), so configs written before these blocks existed keep
     their hash.
     """
@@ -167,5 +168,7 @@ def config_hash(config: Config) -> str:
     for block in ("action_history", "subnet_discouragement"):
         if dumped["consultation"].get(block, {}).get("enabled") is False:
             del dumped["consultation"][block]
+    if dumped.get("warm_start") == {"checkpoint": None}:
+        del dumped["warm_start"]
     canonical = json.dumps(dumped, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()

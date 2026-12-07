@@ -63,6 +63,9 @@ Top level
    * - ``carbon``
      - see `carbon`_
      - Has defaults; ``enabled: false`` unless turned on explicitly.
+   * - ``warm_start``
+     - see `warm_start`_
+     - Default: no warm start (random initialization).
 
 experiment
 ~~~~~~~~~~
@@ -869,6 +872,56 @@ reproducibility
 
 - ``deterministic_torch`` (bool, default ``true``): reserved for wiring up
   ``torch.use_deterministic_algorithms`` and related settings.
+
+warm_start
+~~~~~~~~~~
+
+Baseline-to-assisted warm start (:mod:`marla.learning.warm_start`, local
+mode only). A new run is initialized from the policy weights of another
+run's ``checkpoint.pt`` -- typically a PPO-only baseline -- and then trains
+under its own configuration, typically with ``consultation.mode: learned``.
+
+.. code-block:: yaml
+
+   warm_start:
+     checkpoint: ../baseline_run/checkpoint.pt   # relative to this config file
+
+- ``checkpoint`` (str or ``null``, default ``null``): the source checkpoint.
+  ``null`` trains from random initialization; the block is then left out
+  of ``config_hash``, so existing configs keep their hash. A set path is
+  hashed.
+
+Semantics:
+
+- Every parameter the new policy shares with the source (graph encoder,
+  recurrent core, action encoder and scorer, critic, completion head, stop
+  head and exploration-aware stop weights, information-gain head, ...) is
+  copied. A shared parameter that is missing from the source or has a
+  different shape, a source parameter with no place in the new policy, a
+  differing optional component (``architecture_features``, action
+  evidence/history, completion predictor, representation flags) or
+  different FINISH-reward semantics stops the run with
+  :class:`marla.learning.warm_start.WarmStartError` before training --
+  nothing is silently skipped.
+- Consultation-specific parameters (Query Gate including its context
+  block, trust head, advice scale) keep the new run's own initialization
+  (seeded by ``experiment.seed``) when the source has none. An assisted
+  source transfers them like every other shared parameter.
+- It is **not** a resume: the optimizer (Adam moments), LR scheduler, RNG
+  state and the step/update counters start fresh, and
+  ``policy.ppo.total_environment_steps`` counts only the new run's own
+  steps. Episode seeds follow ``experiment.seed`` as for any new run.
+- The run directory gets ``warm_start.json``: source path and SHA-256, its
+  environment steps, update count, config hash and architecture, the
+  target architecture, the transferred and newly initialized parameter
+  names and counts, and the optimizer policy. The Plan Maker model and
+  inference configuration are in ``metadata.json`` as for every run.
+- ``marla run --resume`` of a warm-started run loads its own checkpoint and
+  never re-applies the warm start.
+
+A matched comparison warm-starts both arms from the same checkpoint: the
+PPO-only continuation (same mechanism, nothing newly initialized, fresh
+optimizer) and the assisted run.
 
 carbon
 ~~~~~~

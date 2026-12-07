@@ -13,6 +13,7 @@ differs, never which agents run here or how they behave.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 from pathlib import Path
@@ -45,6 +46,13 @@ def resolve_scenario_path(config: Config, config_dir: Path) -> str:
     on this machine).
     """
     return resolve_scenario_reference(config.environment.scenario, config_dir)
+
+
+def resolve_warm_start_path(config: Config, config_dir: Path) -> Path:
+    """``warm_start.checkpoint`` as a path: relative paths resolve against
+    the config file's directory."""
+    path = Path(config.warm_start.checkpoint).expanduser()
+    return path if path.is_absolute() else (config_dir / path)
 
 
 def resolve_password(password_env: str | None, alias: str) -> str:
@@ -116,6 +124,24 @@ async def _build_and_run(
     initial_update_count = 0
     initial_scheduler_state: dict | None = None
     resumed_seed = config.experiment.seed
+    if resume_from is None and config.warm_start.checkpoint is not None:
+        # Baseline-to-assisted warm start (marla.learning.warm_start): shared
+        # weights from another run, everything else (optimizer, scheduler,
+        # counters) fresh. A resume of a warm-started run loads its own
+        # checkpoint below instead and never re-applies the warm start.
+        from marla.learning.warm_start import warm_start_policy
+
+        source = resolve_warm_start_path(config, config_dir)
+        report = warm_start_policy(source, policy, expected_finish_reward=config.objective.effective_finish_reward())
+        if run_dir is not None:
+            (Path(run_dir) / "warm_start.json").write_text(json.dumps(report.to_dict(), indent=2), encoding="utf-8")
+        print(
+            f"Warm start from {source} ({report.source_environment_steps} source environment step(s)): "
+            f"{len(report.transferred)} tensor(s) / {report.transferred_parameters} parameter(s) transferred, "
+            f"{len(report.newly_initialized)} tensor(s) / {report.newly_initialized_parameters} parameter(s) "
+            "newly initialized; fresh optimizer and LR scheduler.",
+            flush=True,
+        )
     if resume_from is not None:
         metadata = load_checkpoint(
             resume_from, policy, optimizer, map_location=resolved_device.torch_device, restore_rng_state=True,
