@@ -240,6 +240,39 @@ Exits 1 if a scenario cannot be realized or a reproducibility check fails.
 Everything reported is hidden ground truth for offline analysis; none of
 it reaches the policy.
 
+``marla profile``
+-------------------
+
+.. code-block:: text
+
+   marla profile CONFIG_PATH --output OUT.json [--steps 1024] [--repeats 200] [--warmup 20]
+                 [--device cpu|cuda] [--update/--no-update]
+
+Architecture cost of the policy CONFIG_PATH describes
+(:mod:`marla.metrics.architecture_cost`, measurement rules in
+:mod:`marla.metrics.profiling`), without a training run or agents:
+
+- parameters, trainable parameters and bytes per top-level module, and the
+  checkpoint size with and without optimizer state;
+- ``--steps`` real decisions collected on the config's scenario, with the
+  inclusive wall-clock time of every stage (``env.*`` simulation,
+  ``features.*`` observation/feature construction, ``policy.*`` network
+  modules, Query Gate and advice), and FINISH/CONTINUE/queried counts.
+  Consultation is answered by an instant stub: Plan Maker, Gatekeeper and
+  messaging costs are *not* included and must be measured separately;
+- steady-state ``policy.step`` latency (median, mean, std, p95) replayed on
+  the recorded inputs, per-module latency, and matmul FLOPs counted by
+  ``torch.utils.flop_counter`` (a lower bound: message passing, gate
+  nonlinearities and action-set construction are not counted);
+- episode-dependent memory (recurrent state, rollout-buffer bytes per
+  transition, host-action memory) and process RSS;
+- with ``--update``: one PPO update (``policy.ppo`` settings) on the
+  collected batch -- duration, gradient and Adam-state bytes, and on CUDA
+  the peak allocated/reserved memory of the update.
+
+Stage timings are inclusive (a policy step contains its encoder) and
+memory figures are separate measurements; neither may be summed.
+
 ``marla validate``
 --------------------
 

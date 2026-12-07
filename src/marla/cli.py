@@ -618,6 +618,39 @@ def compare(
 
 
 @app.command()
+def profile(
+    config_path: Path = typer.Argument(..., exists=True, dir_okay=False, help="A MARLA run config."),
+    output: Path = typer.Option(..., "--output", "-o", help="JSON report to write."),
+    steps: int = typer.Option(1024, "--steps", help="Decisions to collect on the config's scenario."),
+    repeats: int = typer.Option(200, "--repeats", help="Measured policy.step repetitions (after warm-up)."),
+    warmup: int = typer.Option(20, "--warmup", help="Unmeasured warm-up repetitions."),
+    device: str = typer.Option("cpu", "--device", help="cpu or cuda."),
+    update: bool = typer.Option(True, "--update/--no-update", help="Also time one PPO update on the batch."),
+) -> None:
+    """Profile the parameters, latency and memory of the policy CONFIG_PATH
+    describes (see marla.metrics.architecture_cost). No training run, no
+    agents: consultation is answered by an instant stub, so Plan Maker,
+    Gatekeeper and messaging costs are not included."""
+    import json
+
+    from marla.metrics.architecture_cost import profile_config
+
+    try:
+        config = load_config(config_path)
+    except ConfigError as exc:
+        _print_config_error(exc)
+        raise typer.Exit(code=2) from exc
+    report = profile_config(config, collect_steps=steps, warmup=warmup, repeats=repeats, device=device, update=update)
+    report["config_path"] = str(config_path)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    step = report["inference"]["policy_step"]
+    typer.echo(f"{report['parameters']['total']:,} parameters; policy.step median {step['median_ms']:.3f} ms "
+               f"(p95 {step['p95_ms']:.3f}); collection {report['collection']['decisions_per_second']:.1f} "
+               f"decisions/s -> {output}")
+
+
+@app.command()
 def version() -> None:
     """Print MARLA and key dependency versions."""
     from marla.utils.versions import collect_dependency_versions, python_version
