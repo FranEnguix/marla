@@ -1135,6 +1135,44 @@ returns all of this as a dict to store next to the evaluation's CSVs. The
 evaluation mode is an argument of the evaluation call, not part of the
 training config, so it never changes a run's ``config_hash``.
 
+Offline Plan Maker advice quality
+---------------------------------
+
+:mod:`marla.metrics.advisory_quality` scores Plan Maker responses offline --
+one consultation state at a time, outside training -- against
+evaluation-only ground truth that is never part of the request: which of the
+consulted subnet's candidate actions are *productive now* (they would change
+the observable state or advance the objective), which ones the agent already
+executed without visible progress, and how many targets remain per subnet.
+It is how advisory interfaces (``consultation.action_history``,
+``consultation.subnet_discouragement``) and Plan Maker models are compared on
+identical states:
+
+- ``top1_productive`` -- share of the top-scored actions that are productive,
+  ties broken uniformly (:func:`~marla.metrics.advisory_quality.tie_averaged_top1`);
+- ``score_auc_productive`` -- P(score of a productive action > score of an
+  unproductive one), ties 1/2;
+- ``top1_repeats_failed``, ``failed_action_score_gap`` -- whether the top
+  action repeats one that already failed, and how much lower failed actions
+  are scored than the rest (negative means the history was used);
+- ``top1_redundant_scan`` -- among top-1 scans, the share that would reveal
+  nothing new;
+- Kendall's tau-b between two interfaces' scores on the same state;
+- for ``subnet_discouragement`` d: whether it was *warranted* (no target
+  left in the consulted subnet while another subnet has one) and whether
+  it was *inert* (every ordinary action is in the consulted subnet, so no
+  shift is applied), and the probability mass the policy's
+  ``beta * lambda * d`` shift moves out of the consulted subnet for given
+  logits (computed with the policy's own
+  :func:`~marla.learning.advice.subnet_discouragement_shift`; closed form
+  over a uniform base in
+  :func:`~marla.metrics.advisory_quality.uniform_base_mass_shift`).
+
+Paired differences between interfaces or models use
+:func:`~marla.metrics.advisory_quality.cluster_bootstrap_mean`, which
+resamples whole clusters (episodes): consultation states of one episode are
+not independent, so resampling states would understate the uncertainty.
+
 Beyond a single run
 ----------------------
 
