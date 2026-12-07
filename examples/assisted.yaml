@@ -184,7 +184,11 @@ consultation:
   max_schema_revisions: 3
   # Send the Plan Maker the agent's last N executed actions with their
   # observable outcomes (scoped to the consulted subnet). Off by default:
-  # requests are then exactly the history-free ones. See
+  # requests are then exactly the history-free ones. Recommended ON with the
+  # Qwen3.8-27B Plan Maker below (offline benchmark: share of productive
+  # top-ranked actions 0.80 -> 0.88); keep it OFF with small models such as
+  # Qwen2.5-1.5B/Qwen3.5-4B, where it did not help. Left false here so this
+  # example keeps its original behavior and config hash. See
   # docs/configuration.rst, consultation.action_history.
   action_history:
     enabled: false

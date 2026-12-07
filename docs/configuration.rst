@@ -700,6 +700,19 @@ consultation
   never share a response. This is independent of
   ``policy.action_history`` (the policy's own history features); both read
   the same per-stream episode memory.
+
+  **Recommendation (model-dependent).** Enable it with a high-capacity
+  Plan Maker such as Qwen3.8-27B; leave it off with small models. In a
+  controlled offline benchmark on identical consultation states, scored
+  with :mod:`marla.metrics.advisory_quality` (45 validation states,
+  intervals resample episodes), history raised Qwen3.8-27B's share of
+  productive top-ranked actions from 0.80 to 0.88 (paired +0.08, 95%
+  interval [0.01, 0.17]), while Qwen3.5-4B showed no measurable change
+  (+0.03 [-0.10, 0.15]) and Qwen2.5-1.5B ranked worse with it (score AUC
+  -0.07 [-0.11, -0.01]) and needed more correction rounds. Adding
+  ``subnet_discouragement`` on top of history gave no further measurable
+  gain. The code default stays ``false`` so existing configurations keep
+  their behavior and hash.
 - ``subnet_discouragement`` (requires ``mode: learned``): a soft,
   advisory "stop working in this subnet" signal.
 
