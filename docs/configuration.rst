@@ -860,7 +860,36 @@ Plan Maker agents
   - thinking mode (``reasoning_effort: low``): about 140 s per consultation.
 
   Assisted training with this model is therefore far slower than with a
-  small development model.
+  small development model. With ``static_kv_cache`` enabled the mean
+  end-to-end consultation fell from about 60 s to about 13 s on the same
+  requests (after a one-off warm-up of about 2 minutes at load).
+
+  Model choice (measured): an offline benchmark scored four local models on
+  the same 105 recorded consultation states (instruct mode, greedy, the
+  ``action_history`` interface, one H100). Share of top-ranked actions that
+  were productive (random ranking: about 0.22), with 95% intervals that
+  resample episodes, and mean consultation latency with the static cache:
+
+  =======================  =================  ========  ===========  =========
+  model                    top-1 productive   accepted  latency (s)  GPU (GiB)
+  =======================  =================  ========  ===========  =========
+  Qwen2.5-1.5B-Instruct    0.29 [0.23, 0.37]  0.87      4.0          3.3
+  Qwen3.5-4B               0.34 [0.29, 0.39]  1.00      4.7          8.8
+  Qwen3.5-9B               0.72 [0.62, 0.81]  1.00      5.7          17.7
+  Qwen3.8-27B (FP8 build,  0.88 [0.81, 0.93]  1.00      13.3         52.0
+  ``fp8_dequantize``)
+  =======================  =================  ========  ===========  =========
+
+  ("accepted" is the share of consultations that produced a valid
+  structured response, including after correction requests.) Paired on the
+  same states, every smaller model ranked productive actions first less
+  often than Qwen3.8-27B (Qwen3.5-9B: -0.15 [-0.23, -0.09]). The roles this
+  suggests are: Qwen3.8-27B with ``static_kv_cache`` for assisted training
+  and as the high-capacity reference (it stays the default ``name``); a
+  small model such as Qwen3.5-4B, whose answers were always accepted, for
+  development and tests, where the quality of its advice does not matter.
+  These numbers describe one scenario family and one GPU; a different
+  scenario or prompt can change them.
 - ``prompt_version`` (str, required): free-text version tag, echoed back in
   every advisory response for reproducibility bookkeeping.
 - ``knowledge``:
