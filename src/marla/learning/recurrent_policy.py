@@ -51,7 +51,7 @@ from marla.environment.action_context import (
 )
 from marla.environment.actions import ActionDescriptor, count_ordinary_actions
 from marla.environment.graph import NODE_FEATURE_DIM, GraphObservation
-from marla.environment.visible_facts import visible_progress_dim
+from marla.environment.visible_facts import STOP_EXPLORATION_FEATURE_DIM, visible_progress_dim
 from marla.learning.action_encoder import ActionEncoder
 from marla.learning.advice import (
     AdvisedOutput,
@@ -187,6 +187,14 @@ class RecurrentPolicy(nn.Module):
         if self.completion_predictor_enabled:
             self.completion_head = nn.Sequential(nn.Linear(hidden, hidden), nn.ReLU(), nn.Linear(hidden, 1))
         self.stop_head = nn.Sequential(nn.Linear(hidden + 1, hidden), nn.ReLU(), nn.Linear(hidden, 1))
+        # Exploration-aware stop head (policy.stop_head.exploration_features):
+        # u_t = [log1p(u_total), log1p(u_accessible)] enters the stop head's
+        # first layer through W_u, created as zeros without drawing from the
+        # RNG -- every other parameter, and the initial p_stop, are exactly
+        # those of a policy without the feature.
+        self.stop_exploration_enabled = policy_config.stop_head.exploration_features.enabled
+        if self.stop_exploration_enabled:
+            self.stop_exploration_weight = nn.Parameter(torch.zeros(hidden, STOP_EXPLORATION_FEATURE_DIM))
         # Start with a low stop probability so early episodes explore instead
         # of ending at once (p_stop = 0.5 everywhere would make the expected
         # episode length ~2 decisions); PPO moves it from there.
@@ -209,7 +217,11 @@ class RecurrentPolicy(nn.Module):
     def architecture_features(self) -> dict[str, bool]:
         """Optional components that change parameter shapes, recorded in and
         checked against every checkpoint (see marla.learning.checkpoint)."""
-        return {"information_gain": self.information_gain_enabled, "query_gate_context": self.query_gate_context_enabled}
+        return {
+            "information_gain": self.information_gain_enabled,
+            "query_gate_context": self.query_gate_context_enabled,
+            "stop_exploration_features": self.stop_exploration_enabled,
+        }
 
     @property
     def device(self) -> torch.device:
@@ -259,6 +271,7 @@ class RecurrentPolicy(nn.Module):
         compatibility_matrix: Tensor,
         visible_progress: Tensor,
         action_context: Tensor | None = None,
+        stop_features: Tensor | None = None,
     ) -> PolicyStepOutput:
         """``compatibility_matrix``: ``(len(legal_actions), COMPATIBILITY_FEATURE_DIM)``,
         the fixed-width action/target compatibility features (spec section
@@ -277,6 +290,10 @@ class RecurrentPolicy(nn.Module):
         ``action_context``: ``(len(legal_actions), action_context_dim)`` from
         :meth:`select_action_context`; required iff ``action_context_dim > 0``.
         Only its ordinary-action rows are used, and only by the scorer.
+
+        ``stop_features``: ``(STOP_EXPLORATION_FEATURE_DIM,)`` from
+        :func:`marla.environment.visible_facts.compute_stop_exploration_features`;
+        required iff ``stop_exploration_enabled``. Used by the stop head only.
         """
         num_ordinary = count_ordinary_actions(legal_actions)
         if (action_context is None) != (self.action_context_dim == 0):
@@ -326,7 +343,7 @@ class RecurrentPolicy(nn.Module):
             if self.information_gain_enabled:
                 information_gain_logits = z.new_zeros(0)
         value = self.critic(z.unsqueeze(0)).squeeze(0)
-        completion_logit, stop_logit = self.stop_logits(z)
+        completion_logit, stop_logit = self.stop_logits(z, stop_features)
 
         return PolicyStepOutput(
             z=z,
@@ -339,20 +356,29 @@ class RecurrentPolicy(nn.Module):
             information_gain_logits=information_gain_logits,
         )
 
-    def stop_logits(self, z: Tensor) -> tuple[Tensor | None, Tensor]:
+    def stop_logits(self, z: Tensor, stop_features: Tensor | None = None) -> tuple[Tensor | None, Tensor]:
         """``(completion_logit, stop_logit)`` for one recurrent state ``z``.
 
         The stop head sees ``z`` and the completion probability through a
         stop-gradient (see the module docstring); with the predictor disabled
-        it sees a constant 0 in that slot.
+        it sees a constant 0 in that slot. With exploration features enabled,
+        ``stop_features`` (u_t) adds ``W_u u_t`` to the first layer's
+        pre-activation: ``p_stop = sigma(f([z, sg(c_hat)], u_t))``.
         """
+        if (stop_features is None) == self.stop_exploration_enabled:
+            raise ValueError(
+                f"this policy expects {'' if self.stop_exploration_enabled else 'no '}stop exploration features"
+            )
         if self.completion_predictor_enabled:
             completion_logit = self.completion_head(z).squeeze(-1)
             completion_feature = torch.sigmoid(completion_logit).detach().unsqueeze(-1)
         else:
             completion_logit = None
             completion_feature = z.new_zeros(1)
-        stop_logit = self.stop_head(torch.cat([z, completion_feature], dim=-1)).squeeze(-1)
+        hidden = self.stop_head[0](torch.cat([z, completion_feature], dim=-1))
+        if self.stop_exploration_enabled:
+            hidden = hidden + nn.functional.linear(stop_features.to(z.device, z.dtype), self.stop_exploration_weight)
+        stop_logit = self.stop_head[2](self.stop_head[1](hidden)).squeeze(-1)
         return completion_logit, stop_logit
 
     def apply_advice(

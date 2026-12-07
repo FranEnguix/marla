@@ -166,6 +166,9 @@ _DECISIONS_FIELDS = [
     "known_subnets_total_before_action", "known_subnets_scanned_before_action",
     "known_subnets_unscanned_before_action", "fraction_known_subnets_scanned_before_action",
     "known_exploration_frontier_remaining_before_action",
+    # ...of which a visible host could launch a subnet scan now (reachable,
+    # compromised, >= USER) -- the exploration-aware stop head's u_accessible.
+    "known_subnets_unscanned_accessible_before_action",
     # Visible-only target-completion evidence (None when no sensitive
     # target is visible yet -- see all_visible_sensitive_targets_rooted's
     # own docstring) paired with has_visible_sensitive_target so a reader
@@ -687,6 +690,7 @@ def _decision_row(record: StepRecord, advantage: float, return_target: float) ->
             else 0.0
         ),
         "known_exploration_frontier_remaining_before_action": record.known_exploration_frontier_remaining_before_action,
+        "known_subnets_unscanned_accessible_before_action": record.known_subnets_unscanned_accessible_before_action,
         "has_visible_sensitive_target_before_action": record.has_visible_sensitive_target_before_action,
         "all_visible_sensitive_targets_rooted_before_action": record.all_visible_sensitive_targets_rooted_before_action,
         **_action_context_fields(record),

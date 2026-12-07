@@ -408,6 +408,19 @@ class StopSupervisionConfig(MarlaBaseModel):
     require_all_visible_hosts_compromised: bool = False
 
 
+class StopExplorationFeaturesConfig(MarlaBaseModel):
+    """Exploration-aware stop head: the stop head additionally receives
+    ``[log1p(u_total), log1p(u_accessible)]`` -- known subnets never
+    successfully scanned, and how many of them hold a visible host that can
+    launch a subnet scan now (USER access suffices). Observable-only counts
+    (marla.environment.visible_facts.subnet_exploration_counts) through a
+    zero-initialized weight block, so an enabled policy starts with exactly
+    the original stop probabilities; PPO alone decides how to use them. No
+    rule, mask or extra loss is attached to them."""
+
+    enabled: bool = False
+
+
 class StopHeadConfig(MarlaBaseModel):
     """The PPO-trained FINISH/CONTINUE head. ``initial_stop_probability`` sets
     its output bias at initialization (logit of this value), so an untrained
@@ -415,6 +428,7 @@ class StopHeadConfig(MarlaBaseModel):
 
     initial_stop_probability: float = Field(default=0.05, gt=0, lt=1)
     supervision: StopSupervisionConfig = Field(default_factory=StopSupervisionConfig)
+    exploration_features: StopExplorationFeaturesConfig = Field(default_factory=StopExplorationFeaturesConfig)
 
 
 class ActionEvidenceConfig(MarlaBaseModel):

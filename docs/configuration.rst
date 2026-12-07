@@ -528,6 +528,27 @@ policy
 
     Treat supervision as experimental and leave it disabled for missions
     with more than one target.
+  - ``exploration_features`` -- optional exploration-aware stop head:
+    ``enabled`` (bool, default ``false``). Adds two observable counts to the
+    stop head's input, ``p_stop = sigma(f(z_t, c_hat_t, u_t))``:
+    ``subnets_unscanned_total`` (known subnets -- subnets with at least one
+    visible host -- from which no subnet scan has succeeded this episode)
+    and ``subnets_unscanned_accessible`` (those of them holding a visible,
+    reachable, compromised host with at least USER access, i.e. a host
+    from which NASimEmu would accept a subnet scan now). A successful scan
+    that discovers nothing still marks its subnet scanned; a failed scan
+    does not. NASimEmu's scan result depends only on the scanning host's
+    subnet, so subnet-level coverage loses nothing. The stop head receives
+    ``u_t = [log1p(total), log1p(accessible)]`` (``log1p``: 0 stays 0 and
+    large networks stay on a bounded scale) through a separate weight
+    ``W_u`` added to its first layer's pre-activation. ``W_u`` is created
+    as zeros without drawing random numbers, so enabling the feature
+    leaves every other weight, the RNG stream and the initial ``p_stop``
+    unchanged; PPO alone trains it. No auxiliary loss, label or stopping
+    rule is added, undiscovered subnets are never counted, and the action
+    scorer, critic, Query Gate and Plan Maker do not see ``u_t``. Recorded
+    in checkpoints as ``stop_exploration_features``; a disabled block
+    leaves ``config_hash`` unchanged.
 
   Deterministic calibration (evaluation only): greedy evaluation FINISHes
   when ``p_stop >= 0.5``.

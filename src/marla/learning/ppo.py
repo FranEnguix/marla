@@ -256,6 +256,7 @@ def _replay_chunk(
         out = policy.step(
             graph_obs, record.legal_action_descriptors, rstate, record.compatibility_features.to(device),
             record.visible_progress.to(device), action_context=stored_action_context(policy, record, device),
+            stop_features=record.stop_exploration_features,
         )
         num_ordinary = out.num_ordinary_actions
         new_values.append(out.value)
@@ -1174,6 +1175,7 @@ def compute_policy_probe(
                     graph_obs, record.legal_action_descriptors, rstate,
                     record.compatibility_features.to(device), record.visible_progress.to(device),
                     action_context=stored_action_context(policy, record, device),
+                    stop_features=record.stop_exploration_features,
                 )
 
                 # Complete hierarchical (base, unadvised) distribution over

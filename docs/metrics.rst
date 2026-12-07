@@ -249,6 +249,12 @@ partial observability, not necessarily about attack competence.
     ``steps_since_progress`` (every run): decisions since the latest action
     that changed the visible observation (or since the episode start) -- one
     of the Query Gate context features, recorded for consultation-after-stall
+    analyses. ``known_subnets_unscanned_accessible_before_action`` (every
+    run): known, never successfully scanned subnets that hold a visible,
+    reachable, compromised host with at least USER access (a subnet scan is
+    possible from them now); together with
+    ``known_subnets_unscanned_before_action`` it is the raw
+    count behind ``policy.stop_head.exploration_features``.
     analyses. ``predicted_information_gain`` (``policy.information_gain`` only, ``null``
     otherwise and for FINISH): the auxiliary predictor's collection-time
     estimate that the selected action changes the visible observation.

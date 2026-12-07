@@ -40,8 +40,10 @@ from marla.environment.state_delta import AccessGain, StateDelta, compute_state_
 from marla.environment.visible_facts import (
     all_visible_sensitive_targets_rooted,
     assemble_visible_progress,
+    compute_stop_exploration_features,
     extract_visible_host_facts,
     extract_visible_network_exploration,
+    subnet_exploration_counts,
 )
 from marla.evaluation.overrides import EvaluationOverrides
 from marla.evaluation.sampling import EvaluationSampler
@@ -273,6 +275,11 @@ class StepRecord:
     # decisions since the last visible progress (every run; metric).
     query_context: torch.Tensor | None = None
     steps_since_progress: int | None = None
+    # Exploration-aware stop head input u_t (policy.stop_head.exploration_features;
+    # None otherwise) -- replayed verbatim -- and the raw decision-time count of
+    # known unscanned subnets a visible host could scan now (every run; metric).
+    stop_exploration_features: torch.Tensor | None = None
+    known_subnets_unscanned_accessible_before_action: int = 0
     # Metric-only summaries: the selected action's pre-action evidence/history
     # and its observable outcome (None for FINISH, which runs no action).
     selected_action_context: SelectedActionContext | None = None
@@ -626,11 +633,19 @@ class RolloutCollector:
                 self._action_memory.information_gap_matrix(legal_actions, facts_by_target)
                 if self._policy.information_gain_enabled else None
             )
+            # Observable subnet-scan coverage (same exploration object as above);
+            # the stop head receives it only when configured.
+            exploration_counts = subnet_exploration_counts(facts_by_target, exploration)
+            stop_exploration_features = (
+                compute_stop_exploration_features(exploration_counts)
+                if self._policy.stop_exploration_enabled else None
+            )
             step_out = self._policy.step(
                 graph_obs, legal_actions, rstate, compatibility_matrix, visible_progress,
                 action_context=self._policy.select_action_context(
                     evidence_matrix, history_matrix, information_gap_matrix
                 ),
+                stop_features=stop_exploration_features,
             )
 
             # Observable progress/uncertainty context of the query decision
@@ -717,6 +732,8 @@ class RolloutCollector:
                 information_gap_features=information_gap_matrix,
                 query_context=query_context,
                 steps_since_progress=steps_since_progress,
+                stop_exploration_features=stop_exploration_features,
+                known_subnets_unscanned_accessible_before_action=exploration_counts.unscanned_accessible,
                 predicted_information_gain=(
                     float(torch.sigmoid(step_out.information_gain_logits[action_index].detach()))
                     if step_out.information_gain_logits is not None and not selected.is_finish else None
@@ -1202,10 +1219,14 @@ class RolloutCollector:
             self._action_memory.information_gap_matrix(next_legal, next_facts)
             if self._policy.information_gain_enabled else None,
         )
+        next_stop_features = (
+            compute_stop_exploration_features(subnet_exploration_counts(next_facts, next_exploration))
+            if self._policy.stop_exploration_enabled else None
+        )
         with torch.no_grad():
             probe = self._policy.step(
                 next_graph_obs, next_legal, next_rstate, next_compatibility, next_visible_progress,
-                action_context=next_action_context,
+                action_context=next_action_context, stop_features=next_stop_features,
             )
         return float(probe.value)
 

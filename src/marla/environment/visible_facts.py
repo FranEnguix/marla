@@ -29,7 +29,7 @@ from nasimemu.nasim.envs.host_vector import HostVector
 from nasimemu.nasim.envs.utils import AccessLevel
 from torch import Tensor
 
-from marla.environment.actions import host_target_key
+from marla.environment.actions import host_target_key, parse_host_target_key
 from marla.environment.nasimemu_adapter import EnvironmentState
 
 
@@ -228,6 +228,58 @@ def compute_exploration_progress(exploration: VisibleNetworkExploration) -> Tens
             float(exploration.known_exploration_frontier_remaining),
         ],
         dtype=torch.float32,
+    )
+
+
+# --- Exploration-aware stop head (policy.stop_head.exploration_features) ---
+#
+# Two observable counts that let the FINISH/CONTINUE head tell "a known
+# subnet is still unscanned and the agent could scan it now" from "a known
+# subnet is unscanned but no host there can scan yet". NASimEmu's subnet scan
+# (nasim.envs.network.Network._perform_subnet_scan) discovers every host in
+# the subnets connected to the *scanning host's subnet* -- the result does
+# not depend on which host of that subnet scans -- so coverage is tracked per
+# subnet (NasimEmuAdapter's successfully_scanned_subnets) without losing
+# information. A scan needs a reachable, compromised source host with at
+# least USER access (Network.perform_action / _perform_subnet_scan: ROOT is
+# not required); all three are visible host fields.
+STOP_EXPLORATION_FEATURE_DIM = 2
+
+
+@dataclass(frozen=True)
+class SubnetExplorationCounts:
+    """``unscanned_total``: known subnets never successfully scanned.
+    ``unscanned_accessible``: those of them holding at least one visible
+    host from which a subnet scan is currently possible. Never counts
+    undiscovered subnets or hidden hosts."""
+
+    unscanned_total: int
+    unscanned_accessible: int
+
+
+def can_launch_subnet_scan(facts: VisibleHostFacts) -> bool:
+    """The observable preconditions of a subnet scan from this host."""
+    return facts.reachable and facts.compromised and facts.access >= AccessLevel.USER
+
+
+def subnet_exploration_counts(
+    facts_by_target: dict[str, VisibleHostFacts], exploration: VisibleNetworkExploration
+) -> SubnetExplorationCounts:
+    unscanned = exploration.known_unscanned_subnets
+    accessible = {
+        parse_host_target_key(key)[0] for key, facts in facts_by_target.items() if can_launch_subnet_scan(facts)
+    }
+    return SubnetExplorationCounts(
+        unscanned_total=len(unscanned), unscanned_accessible=len(unscanned & accessible)
+    )
+
+
+def compute_stop_exploration_features(counts: SubnetExplorationCounts) -> Tensor:
+    """``(STOP_EXPLORATION_FEATURE_DIM,)`` -- ``[log1p(unscanned_total),
+    log1p(unscanned_accessible)]``. ``log1p`` keeps 0 at 0 and the scale
+    bounded for large networks while staying monotone in the raw counts."""
+    return torch.log1p(
+        torch.tensor([counts.unscanned_total, counts.unscanned_accessible], dtype=torch.float32)
     )
 
 
