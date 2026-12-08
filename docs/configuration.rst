@@ -837,8 +837,13 @@ Plan Maker agents
     tokens/s for Qwen2.5-1.5B. The step is compiled once by a short
     warm-up generation when the model loads (tens of seconds for a small
     model, a few minutes for a 27B one), not inside the first
-    consultation. A request longer than ``max_cache_len`` uses the dynamic
-    cache (counted in the backend's ``static_cache_fallbacks``).
+    consultation. One cache of that length is allocated once and zeroed
+    before every request, so the compiled graph is reused (a cache per
+    request records a new CUDA graph each time and host memory grows
+    without bound: about 2.5 GB per hour of Qwen3.8-27B assisted
+    training in the first implementation of this option). A request longer
+    than ``max_cache_len`` uses the dynamic cache (counted in the
+    backend's ``static_cache_fallbacks``).
     **Trade-off:** compiled decoding is not bitwise repeatable -- greedy
     responses to the same prompt can differ slightly between calls
     (typically a few score values), whereas the default dynamic cache is

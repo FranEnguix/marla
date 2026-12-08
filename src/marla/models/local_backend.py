@@ -42,6 +42,14 @@ compilation happens once, in a short warm-up generation at load time
 request that does not fit the fixed length is served with the dynamic cache
 and counted (``static_cache_fallbacks``). Compiled decoding is faster but not
 bitwise repeatable (see :class:`marla.config.models.StaticKVCacheConfig`).
+
+The backend allocates ONE static cache and zeroes it (``reset()``) before each
+request instead of letting ``generate()`` build a fresh one per call. The
+compiled decoding step runs as a CUDA graph that captures the cache tensors'
+addresses, so a fresh cache per call records a new graph on every request and
+the old graphs are never released: host memory grew without bound (measured
+~5.6 MB per request for Qwen2.5-1.5B and ~2.5 GB/h in an assisted Qwen3.8-27B
+training run, which the kernel OOM-killed after 16 h).
 """
 
 from __future__ import annotations
@@ -226,6 +234,7 @@ class LocalTransformersBackend:
         self._static_cache_len: int | None = (
             int(static_kv_cache.get("max_cache_len", 8192)) if static_kv_cache.get("enabled") else None
         )
+        self._static_cache = None  # allocated on first static request, then reset() per request
         self.static_cache_fallbacks = 0
         self.static_cache_warmup_seconds: float | None = None
         if self._static_cache_len is not None:
@@ -257,7 +266,18 @@ class LocalTransformersBackend:
         if input_length + max_new_tokens > self._static_cache_len:
             self.static_cache_fallbacks += 1
             return {}
-        return {"cache_implementation": "static", "max_cache_len": self._static_cache_len}
+        return {"past_key_values": self._reusable_static_cache()}
+
+    def _reusable_static_cache(self):
+        """The backend's single fixed-length static cache, zeroed for a new request
+        (see the module docstring: a per-call cache leaks one CUDA graph per call)."""
+        if self._static_cache is None:
+            from transformers import StaticCache
+
+            self._static_cache = StaticCache(config=self._model.config, max_cache_len=self._static_cache_len)
+        else:
+            self._static_cache.reset()
+        return self._static_cache
 
     def _warm_up_static_cache(self) -> None:
         """Compile the static-cache decoding step now (a few tokens of a short
@@ -268,7 +288,7 @@ class LocalTransformersBackend:
             for _ in range(2):  # the second call confirms the compiled graph is reused
                 self._model.generate(
                     **inputs, max_new_tokens=4, min_new_tokens=4, pad_token_id=self._tokenizer.eos_token_id,
-                    **self._generation_kwargs, cache_implementation="static", max_cache_len=self._static_cache_len,
+                    **self._generation_kwargs, past_key_values=self._reusable_static_cache(),
                 )
         self.static_cache_warmup_seconds = time.monotonic() - start
 

@@ -230,8 +230,31 @@ def _fake_backend(mode: str, generated: list[int], effort: str | None = "medium"
     if generation is not None:
         backend._generation_kwargs = generation
     backend._static_cache_len = None
+    backend._static_cache = None
     backend.static_cache_fallbacks = 0
     return backend
+
+
+class _FakeStaticCache:
+    """Stands in for transformers.StaticCache: records allocations and resets."""
+
+    created = []
+
+    def __init__(self, config, max_cache_len):
+        self.config, self.max_cache_len, self.resets = config, max_cache_len, 0
+        _FakeStaticCache.created.append(self)
+
+    def reset(self):
+        self.resets += 1
+
+
+@pytest.fixture
+def fake_static_cache(monkeypatch):
+    import transformers
+
+    _FakeStaticCache.created = []
+    monkeypatch.setattr(transformers, "StaticCache", _FakeStaticCache)
+    return _FakeStaticCache
 
 
 def test_thinking_reply_is_answered_after_its_reasoning():
@@ -384,30 +407,46 @@ def test_static_kv_cache_is_off_by_default_and_absent_from_the_identity():
         PlanMakerModelConfig(backend="local", static_kv_cache={"enabled": True, "max_cache_len": 0})
 
 
-def test_static_kv_cache_reaches_generate_with_its_fixed_length():
+def test_static_kv_cache_reaches_generate_with_its_fixed_length(fake_static_cache):
     backend = _fake_backend("instruct", [10, 13, 11])
+    backend._model.config = "text-config"
     backend._static_cache_len = 2048
     asyncio.run(backend.generate("prompt", ["a"]))
-    kwargs = backend._model.generate_kwargs
-    assert kwargs["cache_implementation"] == "static" and kwargs["max_cache_len"] == 2048
+    (cache,) = fake_static_cache.created
+    assert backend._model.generate_kwargs["past_key_values"] is cache
+    assert cache.max_cache_len == 2048 and cache.config == "text-config"
+    assert not {"cache_implementation", "max_cache_len"} & set(backend._model.generate_kwargs)
     assert backend.static_cache_fallbacks == 0
 
 
-def test_a_request_too_long_for_the_static_cache_uses_the_dynamic_cache():
+def test_one_static_cache_is_reused_and_reset_for_every_request(fake_static_cache):
+    # A fresh cache per request makes the compiled decoding record (and keep) a new
+    # CUDA graph per request -- the host-memory leak that OOM-killed a 16 h run.
+    backend = _fake_backend("instruct", [10, 13, 11])
+    backend._model.config = "text-config"
+    backend._static_cache_len = 2048
+    for _ in range(3):
+        asyncio.run(backend.generate("prompt", ["a"]))
+        assert backend._model.generate_kwargs["past_key_values"] is fake_static_cache.created[0]
+    assert len(fake_static_cache.created) == 1
+    assert fake_static_cache.created[0].resets == 2  # every request after the first starts from a zeroed cache
+
+
+def test_a_request_too_long_for_the_static_cache_uses_the_dynamic_cache(fake_static_cache):
     backend = _fake_backend("instruct", [10, 13, 11])
     backend._static_cache_len = 3 + 10  # the 3 prompt tokens plus fewer than the 64-token budget
     asyncio.run(backend.generate("prompt", ["a"]))
-    assert "cache_implementation" not in backend._model.generate_kwargs
-    assert backend.static_cache_fallbacks == 1
+    assert not {"past_key_values", "cache_implementation"} & set(backend._model.generate_kwargs)
+    assert backend.static_cache_fallbacks == 1 and fake_static_cache.created == []
 
 
 def test_disabled_static_kv_cache_sends_no_cache_arguments():
     backend = _fake_backend("instruct", [10, 13, 11])
     asyncio.run(backend.generate("prompt", ["a"]))
-    assert not {"cache_implementation", "max_cache_len"} & set(backend._model.generate_kwargs)
+    assert not {"past_key_values", "cache_implementation", "max_cache_len"} & set(backend._model.generate_kwargs)
 
 
-def test_static_kv_cache_is_compiled_by_a_warm_up_at_load(monkeypatch):
+def test_static_kv_cache_is_compiled_by_a_warm_up_at_load(monkeypatch, fake_static_cache):
     import transformers
 
     calls = []
@@ -417,6 +456,8 @@ def test_static_kv_cache_is_compiled_by_a_warm_up_at_load(monkeypatch):
             return SimpleNamespace(to=lambda device: {"input_ids": torch.tensor([[1, 2]]), "attention_mask": torch.ones(1, 2)})
 
     class Model(_FakeModel):
+        config = "text-config"
+
         def eval(self):
             return self
 
@@ -428,7 +469,8 @@ def test_static_kv_cache_is_compiled_by_a_warm_up_at_load(monkeypatch):
     monkeypatch.setattr(transformers, "AutoModelForCausalLM", SimpleNamespace(from_pretrained=lambda *a, **k: Model([])))
     backend = LocalTransformersBackend(model_name="Qwen/Qwen3.8-27B", device="cpu",
                                        static_kv_cache={"enabled": True, "max_cache_len": 1024})
-    assert len(calls) == 2 and all(c["cache_implementation"] == "static" and c["max_cache_len"] == 1024 for c in calls)
+    (cache,) = fake_static_cache.created
+    assert len(calls) == 2 and all(c["past_key_values"] is cache for c in calls) and cache.max_cache_len == 1024
     assert backend.static_cache_warmup_seconds is not None and backend.static_cache_fallbacks == 0
     calls.clear()
     LocalTransformersBackend(model_name="Qwen/Qwen3.8-27B", device="cpu")
