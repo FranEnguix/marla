@@ -6,7 +6,9 @@ schema in :mod:`marla.config.models` (Pydantic, ``extra="forbid"`` --
 unknown keys fail fast rather than being silently ignored). This page
 documents every field and its accepted values; ``examples/baseline.yaml``
 and ``examples/assisted.yaml`` are the same schema with inline comments,
-production-realistic settings, and worked examples of both variants.
+production-realistic settings, and worked examples of both variants. The
+recommended research configuration is described at the end of this page
+(`Recommended research configuration`_).
 
 Top level
 ---------
@@ -701,18 +703,17 @@ consultation
   ``policy.action_history`` (the policy's own history features); both read
   the same per-stream episode memory.
 
-  **Recommendation (model-dependent).** Enable it with a high-capacity
-  Plan Maker such as Qwen3.8-27B; leave it off with small models. In a
-  controlled offline benchmark on identical consultation states, scored
-  with :mod:`marla.metrics.advisory_quality` (45 validation states,
-  intervals resample episodes), history raised Qwen3.8-27B's share of
-  productive top-ranked actions from 0.80 to 0.88 (paired +0.08, 95%
-  interval [0.01, 0.17]), while Qwen3.5-4B showed no measurable change
-  (+0.03 [-0.10, 0.15]) and Qwen2.5-1.5B ranked worse with it (score AUC
-  -0.07 [-0.11, -0.01]) and needed more correction rounds. Adding
-  ``subnet_discouragement`` on top of history gave no further measurable
-  gain. The code default stays ``false`` so existing configurations keep
-  their behavior and hash.
+  **Measured effect and recommendation.** In a controlled offline benchmark
+  on identical consultation states, scored with
+  :mod:`marla.metrics.advisory_quality` (45 validation states, intervals
+  resample episodes), history raised Qwen3.8-27B's share of productive
+  top-ranked actions from 0.80 to 0.88 (paired +0.08, 95% interval [0.01,
+  0.17]). Qwen3.5-4B showed no measurable change (+0.03 [-0.10, 0.15]).
+  Qwen2.5-1.5B ranked worse with it (score AUC -0.07 [-0.11, -0.01]) and
+  needed more correction rounds. History lengthens the prompt by about 49%.
+  The recommended research configuration leaves it *off* in favor of
+  ``subnet_scan_status`` (see `Recommended research configuration`_). The
+  code default stays ``false``.
 - ``subnet_discouragement`` (requires ``mode: learned``): a soft,
   advisory "stop working in this subnet" signal.
 
@@ -1082,3 +1083,108 @@ directory's ``config.yaml``; the redaction (see
 :func:`marla.config.loader.redacted_config_dict`) only touches
 secret-*shaped* keys that aren't already an ``_env`` reference, since
 there's nothing else to redact by design.
+
+Recommended research configuration
+----------------------------------
+
+``examples/recommended_assisted.yaml`` and ``examples/recommended_baseline.yaml``
+are the provisional candidate configuration for the next experimental
+campaign. The two files differ only in ``consultation``. Three kinds of
+settings should not be confused:
+
+- **Code defaults** (this page): what an omitted field means. Every optional
+  module defaults to *off*, so configurations written before a module existed
+  keep their behavior and ``config_hash``.
+- **Walk-through examples** (``examples/baseline.yaml``,
+  ``examples/assisted.yaml``): every field explained inline. They are kept
+  unchanged so that earlier runs stay reproducible, and they are not a
+  recommendation.
+- **Recommended research configuration** (the two ``recommended_*`` files):
+  the settings below. Scenario, step budget and seed are placeholders that
+  each experiment sets.
+
+RL Orchestrator:
+
+- Hierarchical recurrent PPO, ``P(FINISH) = p_stop`` and
+  ``P(a) = (1 - p_stop) pi(a)``, with consultation only after CONTINUE.
+  Separating FINISH from ordinary actions improved termination: successful
+  FINISH 0.99 against 0.64 for flat PPO in the flat-vs-hierarchical study.
+- ``policy.completion_predictor.enabled: true``.
+- ``policy.action_history.enabled: true``. In earlier studies, host-specific
+  outcome history removed the deterministic repetition loops of greedy
+  evaluation.
+- ``policy.stop_head.exploration_features.enabled: true``. It costs 256
+  parameters, about 0.01 ms per decision and 80 bytes per stored transition,
+  and it reuses the existing scanned-subnet tracker. A short learning study
+  showed no measurable benefit yet, so it is included as an observable input
+  for the stop head to learn from, not as a demonstrated improvement.
+- ``policy.stop_head.supervision.enabled: false``. Privileged completion
+  labels caused premature FINISH in multi-target scenarios.
+- ``policy.ppo.stop_entropy_coefficient: null``: the original entropy
+  configuration.
+- ``action_evidence``, ``information_gain`` and
+  ``query_gate.context_features`` are *off*. They have not shown a benefit
+  at the scales tested.
+- The FINISH reward is +5, or ``-2 - 3 M/N`` with M of N sensitive targets
+  lacking root. NASimEmu's own action rewards are unchanged.
+- Greedy evaluation's stop threshold is **not** part of the configuration.
+  It is selected per checkpoint on validation realizations with
+  ``evaluate_checkpoint(stop_threshold=...)`` and reported next to the 0.5
+  result. Thresholds selected earlier depend on their checkpoint and must not
+  be copied into new runs.
+
+Plan Maker advisory interface (provisional):
+
+- On: the scoped observation of the consulted subnet, its legal candidate
+  actions with their prerequisites (action parameters), and
+  ``consultation.subnet_scan_status``. Learned trust is always part of
+  ``mode: learned``.
+- Off: ``consultation.action_history`` (the full chronological history) and
+  ``consultation.subnet_discouragement``. Both remain available for
+  comparisons and for reproducing earlier studies.
+- Model: the default ``Qwen/Qwen3.8-27B``, loaded from its official FP8 build
+  (``fp8_dequantize``) with the reusable static KV cache. These are loading
+  and inference options: on the benchmark states they left advice quality
+  unchanged and reduced memory and latency.
+
+This interface is a **design decision, not an experimentally demonstrated
+improvement**. The evidence is mixed:
+
+- The architecture-improvements study found the benefit of history
+  inconclusive for Qwen3.8-27B and negative for Qwen2.5-1.5B.
+- A later controlled benchmark on identical states raised Qwen3.8-27B's share
+  of productive top-ranked actions with history, from 0.80 to 0.88 (paired
+  +0.08, 95% episode-resampled interval [0.006, 0.167], 45 validation
+  states).
+- History lengthens the prompt by 1,002 tokens on average (+49%; 105 recorded
+  states, Qwen3.8 tokenizer).
+- The scan-status section adds 174 tokens (+8.4%). It states one historical
+  fact directly instead of leaving the model to reconstruct it from the
+  action sequence.
+
+Choosing the shorter interface gives up a measured but uncertain gain in
+advice quality in exchange for a 49% shorter prompt and a simpler interface.
+Whether the scan status recovers part of that gain has not been measured; it
+is the first comparison of the campaign below.
+
+Planned model comparison (not yet run): the same finalized interface for all
+four models.
+
+- Very lightweight: ``Qwen/Qwen2.5-1.5B-Instruct``.
+- Lightweight: ``Qwen/Qwen3.5-4B``.
+- Medium: ``Qwen/Qwen3.5-9B``.
+- Heavy: ``Qwen/Qwen3.8-27B`` (FP8 build). This remains MARLA's default Plan
+  Maker.
+
+The dedicated quantization study is postponed. A 4-bit build of the 27B model
+is not part of it.
+
+Still open, and not settled by this configuration:
+
+- The new advisory interface compared empirically against the alternatives.
+- The four-model advisory-quality and inference benchmark.
+- Selection of the most cost-effective model for training.
+- Learning-scale assisted PPO training with this interface. Warm starts from
+  a baseline checkpoint are supported (``warm_start``) but have not been run
+  at learning scale with this configuration.
+- The full training and evaluation campaign.

@@ -169,9 +169,9 @@ consultation:
   # benchmark reward) every time the query gate decides to consult -- this
   # is what actually gives the query gate something to weigh "is asking
   # worth it" against. 0.10 is comparable to NASimEmu's per-action costs
-  # (the default FINISH reward is +1 per sensitive target on success,
-  # -1 per remaining target otherwise), so consulting on every single
-  # step is not a free lunch. Consultation happens only after the stop head
+  # (the default FINISH reward is +5 when every sensitive target has root,
+  # otherwise -2 - 3 x the fraction still lacking root), so consulting on
+  # every single step is not a free lunch. Consultation happens only after the stop head
   # chose CONTINUE: a FINISH decision never consults or pays this cost.
   cost: 0.10
   # How many correction attempts the Gatekeeper gives the Plan Maker (a
@@ -184,12 +184,12 @@ consultation:
   max_schema_revisions: 3
   # Send the Plan Maker the agent's last N executed actions with their
   # observable outcomes (scoped to the consulted subnet). Off by default:
-  # requests are then exactly the history-free ones. Recommended ON with the
-  # Qwen3.8-27B Plan Maker below (offline benchmark: share of productive
-  # top-ranked actions 0.80 -> 0.88); keep it OFF with small models such as
-  # Qwen2.5-1.5B/Qwen3.5-4B, where it did not help. Left false here so this
-  # example keeps its original behavior and config hash. See
-  # docs/configuration.rst, consultation.action_history.
+  # requests are then exactly the history-free ones. With Qwen3.8-27B it
+  # raised the share of productive top-ranked actions (0.80 -> 0.88 in an
+  # offline benchmark) at +49% prompt tokens; it did not help small models.
+  # The recommended research configuration (recommended_assisted.yaml) keeps
+  # it off and sends subnet_scan_status instead. See docs/configuration.rst,
+  # consultation.action_history.
   action_history:
     enabled: false
     max_actions: 12
