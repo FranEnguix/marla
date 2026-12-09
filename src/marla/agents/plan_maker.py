@@ -29,7 +29,7 @@ from marla.messaging.builders import build_message
 from marla.messaging.parsers import MessageValidationError, parse_json_body, parse_metadata
 from marla.messaging.schemas import MESSAGE_SCHEMA_VERSION, AdvisoryRequestPayload, MessageMetadata, MessageType
 from marla.models.plan_maker_backend import BackendResponse, PlanMakerBackend
-from marla.models.prompt import build_correction_prompt, build_prompt, prompt_version_for
+from marla.models.prompt import build_correction_prompt, build_prompt, has_scan_status, prompt_version_for
 from marla.models.response_parser import parse_advice
 
 logger = logging.getLogger(__name__)
@@ -65,7 +65,9 @@ class AdvisoryRequestHandler(CyclicBehaviour):
             recent_actions=request.recent_actions,
             request_subnet_discouragement=request.request_subnet_discouragement,
         )
-        prompt_version = prompt_version_for(request.recent_actions, request.request_subnet_discouragement)
+        prompt_version = prompt_version_for(
+            request.recent_actions, request.request_subnet_discouragement, has_scan_status(request.observation)
+        )
         discouragement = request.request_subnet_discouragement
 
         agent.pending_prompts[request.request_id] = (prompt, legal_action_ids, prompt_version, discouragement)

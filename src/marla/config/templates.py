@@ -186,6 +186,9 @@ consultation:
   subnet_discouragement:
     enabled: false
     strength: 2.0
+  # Whether a subnet scan from the consulted subnet already succeeded this episode.
+  subnet_scan_status:
+    enabled: false
 
 rl_orchestrator:
   alias: rl_orchestrator

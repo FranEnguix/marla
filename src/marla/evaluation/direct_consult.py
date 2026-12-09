@@ -30,9 +30,10 @@ from marla.messaging.schemas import (
     AdvisoryActionDescriptor,
     AdvisoryActionHistoryEntry,
     AdvisoryObjective,
+    validate_scoped_observation,
 )
 from marla.models.plan_maker_backend import BackendResponse, PlanMakerBackend
-from marla.models.prompt import build_correction_prompt, build_prompt, prompt_version_for
+from marla.models.prompt import build_correction_prompt, build_prompt, has_scan_status, prompt_version_for
 from marla.models.response_parser import parse_advice
 
 
@@ -97,7 +98,8 @@ class DirectConsultant:
             [AdvisoryActionHistoryEntry.model_validate(entry) for entry in recent_actions]
             if recent_actions is not None else None
         )
-        prompt_version = prompt_version_for(history, request_subnet_discouragement)
+        validate_scoped_observation(observation)
+        prompt_version = prompt_version_for(history, request_subnet_discouragement, has_scan_status(observation))
         cache_key = compute_cache_key(
             observation=observation,
             legal_action_ids=legal_action_ids,

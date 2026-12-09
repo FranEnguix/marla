@@ -740,6 +740,35 @@ consultation
   ``consulted_subnet_probability_before_discouragement``). The strength is
   an experimental setting; its effect on learning is studied in
   ``research/comparisons/marla_architecture_improvements``.
+- ``subnet_scan_status`` (requires ``mode: learned``): the consulted
+  subnet's reconnaissance status, stated explicitly in the request.
+
+  - ``enabled`` (bool, default ``false``): ``false`` leaves requests,
+    prompts and advisory-cache keys exactly as before.
+
+  The scoped observation gains ``"subnet_scan_completed": true|false``:
+  ``true`` when a ``subnet_scan`` launched from a host in the consulted
+  subnet has *succeeded* earlier in the episode (NASimEmu's success flag;
+  a successful scan that revealed nothing new counts), ``false`` when none
+  has (never tried, or only failed attempts; a newly discovered subnet
+  starts ``false``). The value is read from the same per-episode,
+  per-stream tracker as ``policy.stop_head.exploration_features``
+  (``EnvironmentState.successfully_scanned_subnets``), as of the decision
+  being made, so it contains observable facts only. NASimEmu's subnet-scan
+  result depends only on the source subnet, not on which host in it
+  launches the scan, so one success per subnet completes its
+  reconnaissance. The prompt gains a ``SUBNET RECONNAISSANCE STATUS``
+  section that explains the field as evidence, not a rule: a completed
+  scan usually need not be repeated, an unscanned subnet is an
+  information-gathering opportunity that need not lead to more targets, and
+  a scanned subnet is not necessarily exhausted. Nothing is forced, masked
+  or rewarded. Prompt version suffix ``+scan-status-v1``; message schema
+  1.7, where the Gatekeeper and the Plan Maker reject a non-boolean value
+  (as does :class:`~marla.evaluation.direct_consult.DirectConsultant`).
+  Because the field is part of the observation and the prompt version, the
+  advisory cache never reuses a response that was generated without it, or
+  with the other value. It is a single historical fact, intended as a
+  compact alternative to ``action_history``; both can be combined.
 
 Agent identities
 ~~~~~~~~~~~~~~~~

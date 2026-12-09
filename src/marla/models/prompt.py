@@ -11,7 +11,12 @@ from __future__ import annotations
 import json
 
 from marla.knowledge.retriever import KnowledgeRule
-from marla.messaging.schemas import AdvisoryActionDescriptor, AdvisoryObjective, FinishRewardSpec
+from marla.messaging.schemas import (
+    SUBNET_SCAN_COMPLETED_FIELD as SCAN_STATUS_FIELD,
+    AdvisoryActionDescriptor,
+    AdvisoryObjective,
+    FinishRewardSpec,
+)
 
 # v2 ("-subnet-scoped"): subnet-scoped consultation changed prompt semantics
 # (a subset of candidates, not the complete legal action space) -- see the
@@ -29,15 +34,48 @@ PROMPT_VERSION = "nasimemu-plan-maker-v4-hierarchical-stop"
 # PROMPT_VERSION prompt, byte for byte.
 HISTORY_PROMPT_SUFFIX = "+history-v1"
 DISCOURAGEMENT_PROMPT_SUFFIX = "+subnet-discouragement-v1"
+SCAN_STATUS_PROMPT_SUFFIX = "+scan-status-v1"
 
 
-def prompt_version_for(recent_actions: list | None, request_subnet_discouragement: bool = False) -> str:
+def has_scan_status(observation: dict) -> bool:
+    """Whether a scoped observation carries the consulted subnet's scan status."""
+    return SCAN_STATUS_FIELD in observation
+
+
+def prompt_version_for(
+    recent_actions: list | None, request_subnet_discouragement: bool = False, subnet_scan_status: bool = False
+) -> str:
     """The version tag of the prompt actually built for a request."""
     return (
         PROMPT_VERSION
+        + (SCAN_STATUS_PROMPT_SUFFIX if subnet_scan_status else "")
         + (HISTORY_PROMPT_SUFFIX if recent_actions is not None else "")
         + (DISCOURAGEMENT_PROMPT_SUFFIX if request_subnet_discouragement else "")
     )
+
+
+_SCAN_STATUS_SECTION = """
+
+SUBNET RECONNAISSANCE STATUS (consulted subnet {subnet})
+{status}
+"subnet_scan_completed" is true when a subnet scan launched from this subnet
+has already succeeded in this episode (even if it revealed nothing new), and
+false when none has succeeded yet (never tried, or only failed attempts).
+- A successful subnet scan is a completed reconnaissance operation: repeating
+  it is usually unnecessary unless something relevant has changed since.
+- An unscanned subnet is a possible information-gathering opportunity, but it
+  does not necessarily lead to more sensitive targets.
+- A scanned subnet is not necessarily exhausted: its hosts may still need
+  service/OS/process scans, exploits or privilege escalation.
+This is evidence, not a rule: choose by the observation and the candidate
+actions below."""
+
+
+def render_scan_status_section(observation: dict, consulted_subnet: int | None) -> str:
+    if not has_scan_status(observation):
+        return ""
+    status = json.dumps({SCAN_STATUS_FIELD: observation[SCAN_STATUS_FIELD]})
+    return _SCAN_STATUS_SECTION.format(subnet=consulted_subnet, status=status)
 
 
 _DISCOURAGEMENT_SECTION = """
@@ -128,7 +166,7 @@ Per-host state below lists only *confirmed* facts: a service, process, or
 OS name that is absent from a host's list has simply not been confirmed
 yet, never confirmed absent. Hosts outside the consulted subnet are not
 shown here.
-{local_hosts}{history_section}
+{local_hosts}{scan_status_section}{history_section}
 
 CONSULTED CANDIDATE ACTIONS
 This is NOT the complete global action space -- only the consulted
@@ -177,7 +215,10 @@ def build_prompt(
     request_subnet_discouragement: bool = False,
 ) -> str:
     """``recent_actions``: the request's scoped action history (None: no
-    history section at all). ``request_subnet_discouragement``: also ask for
+    history section at all). A ``subnet_scan_completed`` key in
+    ``observation`` (``consultation.subnet_scan_status``) adds the
+    SUBNET RECONNAISSANCE STATUS section; without it the prompt is the
+    status-free one, byte for byte. ``request_subnet_discouragement``: also ask for
     a ``subnet_discouragement`` value, in the structured response form. ``observation`` is already the SCOPED ``{global_progress, local_hosts}``
     dict (see ``marla.environment.consultation_scope.build_scoped_observation``)
     -- this function only renders it, it never filters/scopes anything
@@ -199,6 +240,7 @@ def build_prompt(
         consulted_subnet=consulted_subnet,
         global_candidate_action_count=global_candidate_action_count,
         finish_reward_description=describe_finish_reward(objective.finish_reward),
+        scan_status_section=render_scan_status_section(observation, consulted_subnet),
         history_section=render_history_section(recent_actions),
         discouragement_section=render_discouragement_section(request_subnet_discouragement, consulted_subnet),
     )

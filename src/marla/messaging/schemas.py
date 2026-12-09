@@ -31,7 +31,23 @@ from marla.config.models import (
 # 1.4: AdvisoryResponsePayload.reasoning_tokens (thinking-mode Plan Makers).
 # 1.5: AdvisoryRequestPayload.recent_actions (the agent's recent executed actions; None = not sent).
 # 1.6: AdvisoryRequestPayload.request_subnet_discouragement / AdvisoryResponsePayload.subnet_discouragement.
-MESSAGE_SCHEMA_VERSION = "1.6"
+# 1.7: optional observation.subnet_scan_completed (strict bool; consultation.subnet_scan_status).
+MESSAGE_SCHEMA_VERSION = "1.7"
+
+# Optional field of the scoped observation (see build_scoped_observation).
+SUBNET_SCAN_COMPLETED_FIELD = "subnet_scan_completed"
+
+
+def validate_scoped_observation(observation: dict[str, Any]) -> dict[str, Any]:
+    """Strict check of the optional ``subnet_scan_completed`` field: a JSON
+    boolean when present (never 0/1 or a string). The rest of the scoped
+    observation is free-form, as before."""
+    if SUBNET_SCAN_COMPLETED_FIELD in observation and not isinstance(observation[SUBNET_SCAN_COMPLETED_FIELD], bool):
+        raise ValueError(
+            f"observation.{SUBNET_SCAN_COMPLETED_FIELD} must be a boolean, "
+            f"got {type(observation[SUBNET_SCAN_COMPLETED_FIELD]).__name__}"
+        )
+    return observation
 
 
 class MessageType(str, Enum):
@@ -188,6 +204,12 @@ class AdvisoryRequestPayload(BaseModel):
     # Ask the Plan Maker for a subnet_discouragement value (schema 1.6); the
     # Gatekeeper then requires one, and rejects one that was not asked for.
     request_subnet_discouragement: bool = False
+
+    @field_validator("observation")
+    @classmethod
+    def _scan_status_is_strict_bool(cls, value: dict[str, Any]) -> dict[str, Any]:
+        # schema 1.7: the Gatekeeper and the Plan Maker both validate requests with this model
+        return validate_scoped_observation(value)
 
 
 class AdvisoryResponsePayload(BaseModel):

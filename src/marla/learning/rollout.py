@@ -92,11 +92,15 @@ class ConsultationOptions:
     ``subnet_discouragement``: ask for a ``subnet_discouragement`` value
     (``consultation.subnet_discouragement``); its strength lives on the
     policy (``RecurrentPolicy.subnet_discouragement_strength``).
+    ``subnet_scan_status``: add ``subnet_scan_completed`` to the scoped
+    observation (``consultation.subnet_scan_status``; see
+    ``build_scoped_observation``).
     """
 
     history_max_actions: int | None = None
     history_other_subnets: str = "summary"
     subnet_discouragement: bool = False
+    subnet_scan_status: bool = False
 
     @classmethod
     def from_config(cls, consultation) -> "ConsultationOptions":
@@ -105,6 +109,7 @@ class ConsultationOptions:
             history_max_actions=history.max_actions if history.enabled else None,
             history_other_subnets=history.other_subnets,
             subnet_discouragement=consultation.subnet_discouragement.enabled,
+            subnet_scan_status=consultation.subnet_scan_status.enabled,
         )
 
 
@@ -1032,7 +1037,9 @@ class RolloutCollector:
             consulted_action_indices = scope.consulted_indices
             global_candidate_action_count = scope.global_candidate_action_count
             observation = build_observation_summary(state)
-            scoped_observation = build_scoped_observation(observation, consulted_subnet)
+            scoped_observation = build_scoped_observation(
+                observation, consulted_subnet, include_scan_status=self._consultation_options.subnet_scan_status
+            )
             logger.info(
                 "  step %d (episode %d): querying Plan Maker, subnet=%s, %d/%d candidate action(s)...",
                 self._episode_steps, self._episode_id, consulted_subnet,

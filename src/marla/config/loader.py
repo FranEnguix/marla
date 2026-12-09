@@ -141,8 +141,8 @@ def config_hash(config: Config) -> str:
     not change decision or learning semantics.
 
     ``policy.action_evidence``/``policy.action_history`` and
-    ``consultation.action_history``/``consultation.subnet_discouragement``
-    and ``policy.information_gain`` and ``policy.query_gate`` (and
+    ``consultation.action_history``/``consultation.subnet_discouragement``/
+    ``consultation.subnet_scan_status`` and ``policy.information_gain`` and ``policy.query_gate`` (and
     ``policy.stop_head.supervision`` and ``policy.stop_head.exploration_features``
     and an unset ``policy.ppo.stop_entropy_coefficient``, and ``warm_start`` without a
     checkpoint, and a Plan Maker model's ``static_kv_cache``) are likewise dropped while disabled
@@ -165,7 +165,7 @@ def config_hash(config: Config) -> str:
         del dumped["policy"]["stop_head"]["exploration_features"]
     if dumped["policy"].get("query_gate") == {"context_features": False}:
         del dumped["policy"]["query_gate"]
-    for block in ("action_history", "subnet_discouragement"):
+    for block in ("action_history", "subnet_discouragement", "subnet_scan_status"):
         if dumped["consultation"].get(block, {}).get("enabled") is False:
             del dumped["consultation"][block]
     if dumped.get("warm_start") == {"checkpoint": None}:

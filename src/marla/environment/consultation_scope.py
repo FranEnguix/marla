@@ -46,6 +46,7 @@ import torch
 from torch import Tensor
 
 from marla.environment.actions import ActionDescriptor, parse_host_target_key
+from marla.messaging.schemas import SUBNET_SCAN_COMPLETED_FIELD
 
 # Bumped whenever subnet-scoped consultation's DECISION semantics change in
 # a way that makes a previously-trained MARLA_FULL policy's learned weights
@@ -173,8 +174,10 @@ def select_consulted_actions(legal_actions: list[ActionDescriptor], consulted_su
     )
 
 
-def build_scoped_observation(observation: dict[str, Any], consulted_subnet: int | None) -> dict[str, Any]:
-    """Two components only (spec section 6):
+def build_scoped_observation(
+    observation: dict[str, Any], consulted_subnet: int | None, include_scan_status: bool = False
+) -> dict[str, Any]:
+    """Two components (spec section 6), plus one optional field:
 
     - ``global_progress``: a compact, fixed-width summary built ONLY from
       fields already present in ``observation`` (itself already visible-
@@ -191,6 +194,16 @@ def build_scoped_observation(observation: dict[str, Any], consulted_subnet: int 
     When ``consulted_subnet`` is ``None``, ``local_hosts`` is empty (there
     is nothing to reason about locally) rather than falling back to showing
     every host, which would silently defeat the whole scoping guarantee.
+
+    ``include_scan_status`` (``consultation.subnet_scan_status``) adds
+    ``subnet_scan_completed``: whether a subnet scan launched from the
+    consulted subnet has already succeeded this episode -- read from
+    ``observation["network_exploration"]``, i.e. the same per-episode
+    tracker (``EnvironmentState.successfully_scanned_subnets``) that feeds
+    the stop head's exploration features, as of the current decision
+    (before its action). A failed scan leaves it false; a successful scan
+    that revealed nothing new sets it. Off, the dict is exactly the
+    two-component one (same prompt, same cache key).
     """
     sensitive_total = observation["sensitive_hosts_total"]
     sensitive_with_root = observation["sensitive_hosts_with_root_access"]
@@ -201,7 +214,7 @@ def build_scoped_observation(observation: dict[str, Any], consulted_subnet: int 
         if consulted_subnet is not None and parse_host_target_key(host["target"])[0] == consulted_subnet
     ]
 
-    return {
+    scoped = {
         "global_progress": {
             "visible_sensitive_targets_total": sensitive_total,
             "visible_sensitive_targets_with_root": sensitive_with_root,
@@ -213,3 +226,8 @@ def build_scoped_observation(observation: dict[str, Any], consulted_subnet: int 
         },
         "local_hosts": local_hosts,
     }
+    if include_scan_status:
+        scoped[SUBNET_SCAN_COMPLETED_FIELD] = (
+            consulted_subnet is not None and consulted_subnet in exploration["successfully_scanned_subnets"]
+        )
+    return scoped

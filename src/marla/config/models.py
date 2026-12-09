@@ -534,6 +534,19 @@ class SubnetDiscouragementConfig(MarlaBaseModel):
     strength: float = Field(default=2.0, ge=0)
 
 
+class SubnetScanStatusConfig(MarlaBaseModel):
+    """Explicit reconnaissance status of the consulted subnet in the Plan
+    Maker's scoped observation: ``subnet_scan_completed`` is true when a
+    subnet scan launched from that subnet has succeeded earlier in the
+    episode (a successful scan that revealed nothing new counts; a failed
+    scan does not). Read from the same per-episode tracker as the stop
+    head's exploration features (``EnvironmentState.successfully_scanned_subnets``),
+    observable facts only. Context for the Plan Maker, never a rule: no
+    action is forced, masked or rewarded."""
+
+    enabled: bool = False
+
+
 class ConsultationConfig(MarlaBaseModel):
     mode: Literal["disabled", "learned"]
     cost: float = 0.0
@@ -542,6 +555,7 @@ class ConsultationConfig(MarlaBaseModel):
     # omits a disabled block.
     action_history: ConsultationActionHistoryConfig = Field(default_factory=ConsultationActionHistoryConfig)
     subnet_discouragement: SubnetDiscouragementConfig = Field(default_factory=SubnetDiscouragementConfig)
+    subnet_scan_status: SubnetScanStatusConfig = Field(default_factory=SubnetScanStatusConfig)
 
     @model_validator(mode="after")
     def _history_requires_consultation(self) -> "ConsultationConfig":
@@ -549,6 +563,8 @@ class ConsultationConfig(MarlaBaseModel):
             raise ValueError("consultation.action_history.enabled requires consultation.mode: learned")
         if self.mode == "disabled" and self.subnet_discouragement.enabled:
             raise ValueError("consultation.subnet_discouragement.enabled requires consultation.mode: learned")
+        if self.mode == "disabled" and self.subnet_scan_status.enabled:
+            raise ValueError("consultation.subnet_scan_status.enabled requires consultation.mode: learned")
         return self
 
     def effective_subnet_discouragement_strength(self) -> float:
