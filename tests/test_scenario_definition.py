@@ -31,7 +31,7 @@ SCENARIO_B2 = DIAGNOSTIC / "evidence_b2_two_hosts.v2.yaml"
 SCENARIO_C = DIAGNOSTIC / "evidence_c_multi_target.v2.yaml"
 MEDIUM = REPO / "src" / "marla" / "scenarios" / "solvable" / "md_entry_user_three_subnets.solvable.v2.yaml"
 STATIC_SMALL = REPO / "NASimEmu" / "src" / "nasimemu" / "nasim" / "scenarios" / "benchmark" / "small.yaml"
-ALL_BUNDLED = sorted((REPO / "src" / "marla" / "scenarios").glob("*/*.yaml")) + [SCENARIO_A, STATIC_SMALL]
+ALL_BUNDLED = sorted(p for p in (REPO / "src" / "marla" / "scenarios").glob("*/*.yaml") if p.name != "benchmark.yaml") + [SCENARIO_A, STATIC_SMALL]
 
 runner = CliRunner()
 

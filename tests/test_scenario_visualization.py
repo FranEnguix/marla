@@ -44,7 +44,7 @@ STUDY_SCENARIOS = (SCENARIO_A, SCENARIO_B, SCENARIO_B2, SCENARIO_C)
 LARGE = REPO / "src" / "marla" / "scenarios" / "solvable" / "md_entry_user_three_subnets.solvable.v2.yaml"
 # NASimEmu's static benchmark: processes, restricted per-direction subnet firewalls.
 STATIC_SMALL = REPO / "NASimEmu" / "src" / "nasimemu" / "nasim" / "scenarios" / "benchmark" / "small.yaml"
-ALL_BUNDLED = sorted((REPO / "src" / "marla" / "scenarios").glob("*/*.yaml")) + [SCENARIO_A]
+ALL_BUNDLED = sorted(p for p in (REPO / "src" / "marla" / "scenarios").glob("*/*.yaml") if p.name != "benchmark.yaml") + [SCENARIO_A]
 
 runner = CliRunner()
 
@@ -160,11 +160,12 @@ def test_invalid_seeds_are_rejected(seed):
 
 def test_ground_truth_reader_is_never_imported_by_policy_code():
     """The realization reader exposes hidden simulator state; only the
-    offline figure code, the offline diversity audit and their CLI entry
-    points may use it -- and the audit itself only from the CLI."""
+    offline figure code, the offline diversity audit, the offline benchmark
+    certifier and their CLI entry points may use it -- and the audit and the
+    certifier themselves only from the CLI."""
     src = REPO / "src" / "marla"
     allowed = {src / "environment" / "scenario_realization.py", src / "cli.py", src / "scenario_cli.py",
-               src / "scenario" / "diversity.py"}
+               src / "scenario" / "diversity.py", src / "scenario" / "benchmark.py"}
     allowed |= set((src / "visualization").glob("*.py"))
     pattern = re.compile(r"^\s*(from|import)\s+marla\.environment\.scenario_realization\b", re.MULTILINE)
     importers = {p for p in src.rglob("*.py") if pattern.search(p.read_text(encoding="utf-8"))}
@@ -172,6 +173,10 @@ def test_ground_truth_reader_is_never_imported_by_policy_code():
     audit = re.compile(r"(from|import)\s+marla\.scenario\.diversity\b")
     audit_importers = {p for p in src.rglob("*.py") if audit.search(p.read_text(encoding="utf-8"))}
     assert audit_importers <= {src / "scenario_cli.py", src / "scenario" / "diversity.py"}, sorted(map(str, audit_importers))
+    # the offline benchmark certifier (ground-truth witnesses) is likewise reachable only from the CLI
+    certifier = re.compile(r"(from|import)\s+marla\.scenario\.benchmark\b")
+    certifier_importers = {p for p in src.rglob("*.py") if certifier.search(p.read_text(encoding="utf-8"))}
+    assert certifier_importers <= {src / "scenario_cli.py"}, sorted(map(str, certifier_importers))
 
 
 # ------------------------------------------------------------- default view

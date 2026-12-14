@@ -1,0 +1,36 @@
+# MARLA scenario benchmark registry (IJCAI): four randomized families with certified, frozen seed pools.
+# Read by marla.scenario.benchmark.load_benchmark_registry; scenario paths are relative to this file.
+# See README.md in this directory for the design and the acceptance rules.
+pool_sizes:          # initial pools per family (training = all streams together)
+  train: 1000
+  validation: 100
+  test: 200
+families:
+  easy:
+    scenario: easy.v2.yaml
+    horizon: 40
+    target_count: [1, 2]
+    target_bearing_subnets: [internal]
+    seeds: {train_base: 100000000, train_stream_stride: 10000000, train_streams: 5,
+            validation_base: 2000000000, test_base: 3000000000}
+  medium:
+    scenario: medium.v2.yaml
+    horizon: 80
+    target_count: [2, 4]
+    target_bearing_subnets: [service, db]
+    seeds: {train_base: 150000000, train_stream_stride: 10000000, train_streams: 5,
+            validation_base: 2010000000, test_base: 3010000000}
+  hard:
+    scenario: hard.v2.yaml
+    horizon: 150
+    target_count: [2, 4]
+    target_bearing_subnets: [finance, vault]
+    seeds: {train_base: 200000000, train_stream_stride: 10000000, train_streams: 5,
+            validation_base: 2020000000, test_base: 3020000000}
+  very_hard:
+    scenario: very_hard.v2.yaml
+    horizon: 300
+    target_count: [2, 4]
+    target_bearing_subnets: [finance, vault]
+    seeds: {train_base: 250000000, train_stream_stride: 10000000, train_streams: 5,
+            validation_base: 2030000000, test_base: 3030000000}
