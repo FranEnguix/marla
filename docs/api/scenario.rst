@@ -21,3 +21,6 @@ for the conceptual overview; this page is the generated API reference.
 
 .. automodule:: marla.scenario.definition
    :members:
+
+.. automodule:: marla.scenario.benchmark
+   :members:

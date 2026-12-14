@@ -489,3 +489,106 @@ def audit(
         )
     if failed:
         raise typer.Exit(code=1)
+
+
+def _load_family(registry: Path, family: str):
+    from marla.scenario.benchmark import load_benchmark_registry
+
+    families = load_benchmark_registry(registry)
+    if family not in families:
+        raise ValueError(f"unknown family {family!r}; registry has {sorted(families)}")
+    return families[family]
+
+
+@scenario_app.command("certify")
+def certify(
+    registry: Path = typer.Argument(..., help="Benchmark registry YAML (e.g. src/marla/scenarios/benchmark/benchmark.yaml)."),
+    family: str = typer.Argument(..., help="Family name in the registry, e.g. very_hard."),
+    seeds: str = typer.Option(..., "--seeds", help="Requested seeds, e.g. 3030000000-3030000009."),
+    output: Path = typer.Option(None, "--output", "-o", help="Optional CSV with one certificate per seed."),
+    witness: bool = typer.Option(False, "--witness", help="Print each accepted seed's completion witness."),
+) -> None:
+    """Certify realizations of a benchmark family (see :mod:`marla.scenario.benchmark`):
+    family target rules, static solvability of the realized network, a completion
+    witness replayed through MARLA's adapter, and the episode horizon. Exits 1 if
+    any seed is rejected."""
+    import csv as _csv
+
+    from marla.scenario.benchmark import Certifier
+    from marla.visualization.scenario_figures import parse_seed_list
+
+    try:
+        fam = _load_family(registry, family)
+        seed_list = parse_seed_list(seeds)
+    except (ValueError, FileNotFoundError) as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=2) from exc
+    certifier = Certifier(fam.rules)
+    rows, rejected = [], 0
+    for seed in seed_list:
+        cert = certifier.certify(seed, keep_witness=witness)
+        rows.append(cert.row())
+        rejected += not cert.accepted
+        status = "ACCEPTED" if cert.accepted else "REJECTED " + "; ".join(cert.reasons)
+        typer.echo(f"{family} seed {seed} (realization seed {cert.realization_seed}): {status}; "
+                   f"witness {cert.metrics['witness_informed_length']} actions, horizon {fam.rules.horizon}")
+        if witness and cert.witness:
+            typer.echo("  " + " -> ".join(cert.witness))
+    if output is not None:
+        with output.open("w", newline="", encoding="utf-8") as fh:
+            writer = _csv.DictWriter(fh, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
+    if rejected:
+        raise typer.Exit(code=1)
+
+
+@scenario_app.command("benchmark-seeds")
+def benchmark_seeds(
+    registry: Path = typer.Argument(..., help="Benchmark registry YAML."),
+    family: str = typer.Argument(..., help="Family name in the registry."),
+    seeds_dir: Path = typer.Option(None, "--seeds-dir", help="Seed-list directory (default: <registry dir>/seeds)."),
+    verify: bool = typer.Option(False, "--verify", help="Reproduce every listed realization and check its fingerprints."),
+    recertify: bool = typer.Option(False, "--recertify", help="With --verify: also re-run every full certificate."),
+    extend_train: int = typer.Option(None, "--extend-train", help="Append to this training stream (0-based)."),
+    count: int = typer.Option(0, "--count", help="With --extend-train: number of realizations to add."),
+) -> None:
+    """Verify or extend a family's frozen seed lists (<family>_{train,validation,test}.csv).
+    Extension continues the stream's candidate seeds after its last listed seed and
+    never admits a realization (canonical fingerprint) already in any list of the
+    family; validation and test lists are never modified."""
+    from marla.scenario.benchmark import build_pool, read_seed_list, verify_seed_list, write_seed_list
+
+    try:
+        fam = _load_family(registry, family)
+    except (ValueError, FileNotFoundError) as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=2) from exc
+    directory = seeds_dir or registry.parent / "seeds"
+    lists = {split: read_seed_list(directory / f"{family}_{split}.csv") for split in ("train", "validation", "test")}
+    if verify:
+        failed = False
+        for split, rows in lists.items():
+            problems = verify_seed_list(fam, rows, recertify=recertify)
+            typer.echo(f"{family}_{split}: {len(rows)} realizations, {len(problems)} problem(s)")
+            for problem in problems[:20]:
+                typer.secho(f"  {problem}", fg=typer.colors.RED, err=True)
+            failed |= bool(problems)
+        if failed:
+            raise typer.Exit(code=1)
+    if extend_train is not None:
+        if count <= 0:
+            typer.secho("--extend-train needs --count > 0", fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=2)
+        stream_rows = [r for r in lists["train"] if int(r["stream"]) == extend_train]
+        start = (max(int(r["requested_seed"]) for r in stream_rows) + 1) if stream_rows else fam.seeds.start("train", extend_train)
+        if start >= fam.seeds.start("train", extend_train) + fam.seeds.train_stream_stride:
+            typer.secho("training stream exhausted its seed range", fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1)
+        exclude = [r["canonical_fingerprint"] for rows in lists.values() for r in rows]
+        admitted, scanned = build_pool(fam, "train", count, stream=extend_train, start_seed=start,
+                                       exclude_canonical=exclude, progress=typer.echo)
+        write_seed_list(directory / f"{family}_train.csv", admitted, "train", streams=[extend_train] * len(admitted),
+                        first_index=len(lists["train"]), append=True)
+        typer.echo(f"{family}_train: +{len(admitted)} realizations on stream {extend_train} "
+                   f"({len(scanned)} candidates scanned from seed {start})")

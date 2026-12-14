@@ -316,7 +316,16 @@ def _parse_v1_spec(path: Path, raw_content: str) -> ScenarioSpec:
     import nasimemu.nasim as nasim
 
     scenario = nasim.load_scenario(str(path))
+    return spec_from_nasim_scenario(scenario, path, raw_content)
 
+
+def spec_from_nasim_scenario(scenario, path: Path, raw_content: str, format: str = "v1") -> ScenarioSpec:
+    """A concrete (static) :class:`ScenarioSpec` of an already-generated
+    NASimEmu ``Scenario`` object: its realized subnets, topology, firewall and
+    every host's OS/services/processes/sensitivity. Used for V1 files (whose
+    one load is the whole scenario) and, by :mod:`marla.scenario.benchmark`,
+    for one realization of a randomized V2 file exactly as an episode plays
+    it (after MARLA's reset, subnet permutation included)."""
     subnets = tuple(
         SubnetSpec(id=idx, size_min=int(size), size_max=int(size), sensitive_prob=0.0)
         for idx, size in enumerate(scenario.subnets)
@@ -376,7 +385,7 @@ def _parse_v1_spec(path: Path, raw_content: str) -> ScenarioSpec:
 
     return ScenarioSpec(
         path=path,
-        format="v1",
+        format=format,
         randomized=False,
         os_list=tuple(scenario.os),
         services=tuple(scenario.services),

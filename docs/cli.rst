@@ -246,6 +246,35 @@ Exits 1 if a scenario cannot be realized or a reproducibility check fails.
 Everything reported is hidden ground truth for offline analysis; none of
 it reaches the policy.
 
+``marla scenario certify`` / ``benchmark-seeds``
+--------------------------------------------------
+
+.. code-block:: text
+
+   marla scenario certify REGISTRY FAMILY --seeds LIST [--output CSV] [--witness]
+   marla scenario benchmark-seeds REGISTRY FAMILY [--seeds-dir DIR] [--verify [--recertify]]
+                                  [--extend-train STREAM --count N]
+
+Offline certification of the IJCAI benchmark families
+(``src/marla/scenarios/benchmark/``, registry ``benchmark.yaml``;
+:mod:`marla.scenario.benchmark`). ``certify`` realizes each requested seed
+through ``NasimEmuAdapter.reset`` and accepts it only if the family's
+target rules hold, the static checker proves the *realized* network
+solvable, and a ground-truth completion witness (firewall-aware pivot
+tree with scans, exploits, privilege escalations and FINISH) fits the
+family horizon and succeeds when replayed in a fresh environment. It
+prints one line per seed (with ``--witness``, the witness actions) and
+exits 1 if any seed is rejected.
+
+``benchmark-seeds --verify`` re-realizes every row of the family's seed
+lists and checks the requested/effective seeds and the exact and
+canonical fingerprints (``--recertify`` also re-runs every certificate).
+``--extend-train K --count N`` appends N certified realizations to
+training stream K after its last seed, skipping any canonical
+fingerprint already listed in any split; validation and test lists are
+never modified. Witnesses and certificates use hidden ground truth and
+are for offline use only.
+
 ``marla profile``
 -------------------
 
