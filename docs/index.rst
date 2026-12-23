@@ -51,6 +51,7 @@ Where to start
    metrics
    scenario_solvability
    scenario_visualization
+   ijcai_protocol
    api/index
 
 Indices and tables
