@@ -1,0 +1,318 @@
+"""Reproducible IJCAI campaign planner (dry run only).
+
+:func:`build_plan` turns a :class:`CampaignSpec` into a job graph:
+
+* per difficulty and replicate ``r``: one independent pretraining parent
+  (``pretrain``), one independent continuation (``independent``) and one
+  assisted continuation (``assisted``), both warm-started from that parent;
+* per continuation pair: the principal evaluations of the four conditions in
+  every evaluation mode (A, B on the independent checkpoint; C, D on the
+  assisted checkpoint), the validation runs they need, and the secondary
+  experiments the spec enables.
+
+Every job records its dependencies, its inputs (parent checkpoint, seed
+collection, seeds), its expected outputs and its research questions. Each job
+has ``status: planned``; this module never launches anything, and
+:func:`assert_planning_only` is the guard used by the campaign scripts (it
+refuses when an execution flag or environment variable asks for a launch).
+
+Seed allocation (all from the frozen benchmark lists, never generated):
+
+* training: replicate ``r`` uses benchmark training stream ``r`` of its
+  family; pretraining starts at index 0; both continuations start at the
+  first index after the parent's consumed positions
+  (``environment.seed_collection.start_after_warm_start``: resolved by
+  :func:`marla.scenarios.seed_collection.start_index_after_parent` from the
+  parent checkpoint at launch -- identical for the two continuations);
+  multi-environment streams interleave inside the stream (env ``i`` of ``n``
+  takes positions ``i, i+n, ...``), so they never overlap;
+* evaluation: the first ``test_episodes`` rows of ``<family>_test.csv`` and
+  the first ``validation_episodes`` rows of ``<family>_validation.csv``,
+  identical for every condition of every replicate (paired);
+* policy initialisation seed ``pretrain_seed(d, r)``; both continuations of
+  a replicate share ``continuation_seed(d, r)``; evaluation sampling seed
+  ``sampling_seed(d, r)`` is shared by all conditions of the replicate
+  (common random numbers).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from dataclasses import asdict, dataclass, field
+
+from marla.campaign.protocol import (
+    CONDITIONS,
+    DIFFICULTIES,
+    IJCAI_RESEARCH_CONFIG_VERSION,
+)
+
+PLANNER_VERSION = "ijcai-campaign-planner-v1"
+EXECUTION_ENV_VAR = "MARLA_CAMPAIGN_EXECUTE"
+
+
+class ExecutionRefusedError(RuntimeError):
+    pass
+
+
+def assert_planning_only(argv: list[str] | None = None) -> None:
+    """Refuse any attempt to turn a planning script into a launcher."""
+    argv = argv or []
+    if os.environ.get(EXECUTION_ENV_VAR) or any(a in ("--execute", "--launch", "--run") for a in argv):
+        raise ExecutionRefusedError(
+            "the IJCAI campaign tools only plan; launching jobs needs explicit authorization and a separate launcher"
+        )
+
+
+@dataclass(frozen=True)
+class CampaignSpec:
+    name: str
+    replicates: int
+    test_episodes: int
+    validation_episodes: int
+    pretraining_steps: int
+    continuation_steps: int
+    difficulties: tuple[str, ...] = DIFFICULTIES
+    evaluation_modes: tuple[str, ...] = ("stochastic",)
+    greedy_conditions: tuple[str, ...] = ()
+    greedy_difficulties: tuple[str, ...] = ()
+    secondary: tuple[str, ...] = ()
+    secondary_difficulties: tuple[str, ...] = ("medium", "hard")
+    calibration_thresholds: int = 9
+    resource_levels: int = 3
+
+    def as_dict(self) -> dict:
+        return asdict(self)
+
+
+def pretrain_seed(difficulty: str, replicate: int) -> int:
+    return 7_000_000 + 100_000 * DIFFICULTIES.index(difficulty) + 1_000 * replicate + 1
+
+
+def continuation_seed(difficulty: str, replicate: int) -> int:
+    return 7_000_000 + 100_000 * DIFFICULTIES.index(difficulty) + 1_000 * replicate + 2
+
+
+def sampling_seed(difficulty: str, replicate: int) -> int:
+    return 8_000_000 + 100_000 * DIFFICULTIES.index(difficulty) + 1_000 * replicate + 3
+
+
+@dataclass
+class Job:
+    job_id: str
+    kind: str
+    difficulty: str
+    replicate: int
+    depends_on: list[str] = field(default_factory=list)
+    condition: str | None = None
+    mode: str | None = None
+    split: str | None = None
+    episodes: int | None = None
+    steps: int | None = None
+    experiment: str = "principal"
+    controls: dict = field(default_factory=dict)
+    seeds: dict = field(default_factory=dict)
+    inputs: dict = field(default_factory=dict)
+    outputs: list[str] = field(default_factory=list)
+    research_questions: list[str] = field(default_factory=list)
+    llm: bool = False
+    pending_parameters: list[str] = field(default_factory=list)
+    blockers: list[str] = field(default_factory=list)
+    status: str = "planned"
+
+    def as_dict(self) -> dict:
+        return asdict(self)
+
+
+SECONDARY_EXPERIMENTS = {
+    # name: (experiment id, source checkpoint, condition-like evaluation, controls, pending params, RQs)
+    "random_reference": ("EXP2-adaptive", "assisted", {"query_mode": "predefined", "strategy": "random"},
+                         ["condition_b_random_probability"], ["RQ2"]),
+    "early_reference": ("EXP2-adaptive", "assisted", {"query_mode": "predefined", "strategy": "early"},
+                        ["early_reference_first_decisions"], ["RQ2"]),
+    "entropy_reference": ("EXP2-adaptive", "assisted", {"query_mode": "predefined", "strategy": "entropy"},
+                          ["entropy_reference_rule"], ["RQ2"]),
+    "fixed_trust_0.5": ("EXP2-trust", "assisted", {"query_mode": "learned", "fixed_trust": 0.5}, [], ["RQ2"]),
+    "advice_ignored": ("diagnostic", "assisted", {"query_mode": "learned", "advice_application": "ignore"}, [],
+                       ["RQ2", "RQ3"]),
+    "B-Low": ("EXP4-trust-sensitivity", "independent",
+              {"query_mode": "predefined", "strategy": "random", "fixed_trust": 0.25, "gate_available": False},
+              ["condition_b_random_probability"], ["RQ2"]),
+    "B-High": ("EXP4-trust-sensitivity", "independent",
+               {"query_mode": "predefined", "strategy": "random", "fixed_trust": 0.75, "gate_available": False},
+               ["condition_b_random_probability"], ["RQ2"]),
+    "resource_sensitivity": ("EXP3-resources", "both", {"allowance": "level"},
+                             ["resource_sensitivity_levels_gpu_seconds"], ["RQ3"]),
+}
+
+
+def build_plan(spec: CampaignSpec, available_train_streams: int = 5) -> list[Job]:
+    jobs: list[Job] = []
+    for d in spec.difficulties:
+        for r in range(spec.replicates):
+            tag = f"{d}_r{r}"
+            blockers = [] if r < available_train_streams else [
+                f"training stream {r} does not exist yet (extend: marla scenario benchmark-seeds {d} "
+                f"--extend-train {r} --count N; needs a certification run)"
+            ]
+            train_collection = {"path": f"marla-benchmark://{d}_train.csv", "split": "train", "streams": [r]}
+            pre = Job(f"pretrain_{tag}", "pretrain", d, r, steps=spec.pretraining_steps, experiment="training",
+                      seeds={"experiment_seed": pretrain_seed(d, r), "train_stream": r, "start_index": 0},
+                      inputs={"template": "examples/ijcai/independent.yaml", "seed_collection": train_collection},
+                      outputs=[f"runs/{d}/r{r}/pretrain/checkpoint.pt"], research_questions=["RQ1", "RQ3"],
+                      pending_parameters=["training_seed_exhaustion_policy"], blockers=list(blockers))
+            jobs.append(pre)
+            cont = {}
+            for kind, template, llm in (("independent", "examples/ijcai/independent.yaml", False),
+                                        ("assisted", "examples/ijcai/assisted.yaml", True)):
+                j = Job(f"{kind}_{tag}", kind, d, r, depends_on=[pre.job_id], steps=spec.continuation_steps,
+                        llm=llm, experiment="training",
+                        seeds={"experiment_seed": continuation_seed(d, r), "train_stream": r,
+                               "start_index": "after_warm_start"},
+                        inputs={"template": template, "warm_start": pre.outputs[0], "seed_collection": train_collection},
+                        outputs=[f"runs/{d}/r{r}/{kind}/checkpoint.pt"],
+                        research_questions=["RQ1", "RQ2", "RQ3"] if llm else ["RQ1", "RQ3"],
+                        pending_parameters=["training_seed_exhaustion_policy"], blockers=list(blockers))
+                jobs.append(j)
+                cont[kind] = j
+            jobs.extend(_evaluation_jobs(spec, d, r, cont, blockers))
+    return jobs
+
+
+def _source(cont: dict, condition: str):
+    return cont["independent"] if CONDITIONS[condition].training == "independent" else cont["assisted"]
+
+
+def _eval_job(spec, d, r, src, job_id, condition, mode, split, episodes, llm, experiment, controls, pending, rqs,
+              blockers):
+    return Job(job_id, "evaluation", d, r, depends_on=[src.job_id], condition=condition, mode=mode, split=split,
+               episodes=episodes, llm=llm, experiment=experiment, controls=controls,
+               seeds={"collection": f"marla-benchmark://{d}_{split}.csv", "first_rows": episodes,
+                      "sampling_seed": sampling_seed(d, r)},
+               inputs={"checkpoint": src.outputs[0],
+                       **({"advisor_config": "examples/ijcai/assisted.yaml"} if condition == "inference_assistance"
+                          or controls.get("gate_available") is False else {})},
+               outputs=[f"evaluations/{d}/r{r}/{job_id}/episodes.csv", f"evaluations/{d}/r{r}/{job_id}/decisions.csv",
+                        f"evaluations/{d}/r{r}/{job_id}/eval_meta.json"],
+               research_questions=rqs, pending_parameters=pending, blockers=list(blockers))
+
+
+def _evaluation_jobs(spec: CampaignSpec, d: str, r: int, cont: dict, blockers: list[str]) -> list[Job]:
+    out = []
+    tag = f"{d}_r{r}"
+    for condition, c in CONDITIONS.items():
+        src = _source(cont, condition)
+        pending = ["condition_b_random_probability"] if condition == "inference_assistance" else []
+        # Principal: stochastic on the test split.
+        out.append(_eval_job(spec, d, r, src, f"eval_{condition}_stochastic_test_{tag}", condition, "stochastic",
+                             "test", spec.test_episodes, c.llm_at_evaluation, "principal", {}, pending,
+                             list(c.research_questions), blockers))
+        # Validation: stochastic validation run (D's measured consultation rate is the
+        # budget-matching reference for B; every condition gets one for symmetry).
+        out.append(_eval_job(spec, d, r, src, f"eval_{condition}_stochastic_validation_{tag}", condition,
+                             "stochastic", "validation", spec.validation_episodes, c.llm_at_evaluation,
+                             "validation", {}, pending, list(c.research_questions), blockers))
+        greedy = "greedy" in spec.evaluation_modes or (
+            condition in spec.greedy_conditions and d in spec.greedy_difficulties)
+        if greedy:
+            # Calibration sweep on validation, then greedy@0.5 and greedy@calibrated on test.
+            out.append(_eval_job(spec, d, r, src, f"calibrate_{condition}_greedy_validation_{tag}", condition,
+                                 "greedy_threshold_sweep", "validation", spec.validation_episodes,
+                                 c.llm_at_evaluation, "calibration",
+                                 {"thresholds": spec.calibration_thresholds}, pending + ["greedy_threshold_grid"],
+                                 list(c.research_questions), blockers))
+            for m in ("greedy@0.5", "greedy@calibrated"):
+                out.append(_eval_job(spec, d, r, src, f"eval_{condition}_{m.replace('@', '_')}_test_{tag}",
+                                     condition, m, "test", spec.test_episodes, c.llm_at_evaluation, "secondary-greedy",
+                                     {}, pending, list(c.research_questions), blockers))
+    if d in spec.secondary_difficulties or spec.secondary_difficulties == ("all",):
+        for name in spec.secondary:
+            exp, src_kind, controls, pending, rqs = SECONDARY_EXPERIMENTS[name]
+            if name == "resource_sensitivity":
+                for level in range(spec.resource_levels):
+                    for condition in ("inference_assistance", "assisted_full"):
+                        out.append(_eval_job(spec, d, r, _source(cont, condition),
+                                             f"exp3_{condition}_level{level}_{tag}", condition, "stochastic", "test",
+                                             spec.test_episodes, True, exp, {"allowance_level": level}, pending,
+                                             rqs, blockers))
+                continue
+            src = cont[src_kind]
+            condition = "assisted_full" if src_kind == "assisted" else "inference_assistance"
+            out.append(_eval_job(spec, d, r, src, f"{exp.lower()}_{name}_{tag}", condition, "stochastic", "test",
+                                 spec.test_episodes, True, exp, controls, pending, rqs, blockers))
+    return out
+
+
+def plan_summary(jobs: list[Job]) -> dict:
+    from collections import Counter
+
+    kinds = Counter(j.kind for j in jobs)
+    principal = Counter((j.mode) for j in jobs if j.experiment == "principal")
+    return {
+        "jobs": len(jobs),
+        "by_kind": dict(kinds),
+        "principal_evaluations_by_mode": dict(principal),
+        "llm_jobs": sum(j.llm for j in jobs),
+        "blocked_jobs": sum(bool(j.blockers) for j in jobs),
+        "pending_parameters": sorted({p for j in jobs for p in j.pending_parameters}),
+    }
+
+
+def plan_hash(jobs: list[Job]) -> str:
+    payload = json.dumps([j.as_dict() for j in jobs], sort_keys=True).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def validate_plan(jobs: list[Job]) -> list[str]:
+    """Structural checks of a plan (no execution): unique IDs, dependencies
+    exist and precede, A/B share the independent checkpoint and C/D the
+    assisted one, both continuations share the parent, every condition of a
+    replicate/split/mode uses the same evaluation seeds and sampling seed,
+    replicates have distinct parents, and every job is merely planned."""
+    problems = []
+    ids = {}
+    for i, j in enumerate(jobs):
+        if j.job_id in ids:
+            problems.append(f"duplicate job id {j.job_id}")
+        ids[j.job_id] = i
+        if j.status != "planned":
+            problems.append(f"{j.job_id} is not merely planned")
+        for dep in j.depends_on:
+            if dep not in ids:
+                problems.append(f"{j.job_id} depends on {dep}, which is missing or comes later")
+    by_id = {j.job_id: j for j in jobs}
+    for j in jobs:
+        if j.kind in ("independent", "assisted"):
+            if by_id[j.depends_on[0]].kind != "pretrain":
+                problems.append(f"{j.job_id} is not warm-started from a pretraining parent")
+    for j in jobs:
+        if j.kind != "evaluation" or j.experiment not in ("principal", "validation"):
+            continue
+        src = by_id[j.depends_on[0]]
+        expected = "independent" if CONDITIONS[j.condition].training == "independent" else "assisted"
+        if src.kind != expected:
+            problems.append(f"{j.job_id}: condition {j.condition} evaluated on a {src.kind} checkpoint")
+    groups: dict = {}
+    for j in jobs:
+        if j.kind == "evaluation" and j.experiment in ("principal", "validation"):
+            groups.setdefault((j.difficulty, j.replicate, j.mode, j.split), []).append(j)
+    for key, members in groups.items():
+        seeds = {json.dumps(m.seeds, sort_keys=True) for m in members}
+        if len(seeds) != 1:
+            problems.append(f"{key}: conditions do not share evaluation seeds")
+        if {m.condition for m in members} != set(CONDITIONS):
+            problems.append(f"{key}: not every principal condition is present")
+    parents = {}
+    for j in jobs:
+        if j.kind == "pretrain":
+            parents.setdefault(j.difficulty, set()).add(j.seeds["experiment_seed"])
+    for d, seeds in parents.items():
+        n = sum(1 for j in jobs if j.kind == "pretrain" and j.difficulty == d)
+        if len(seeds) != n:
+            problems.append(f"{d}: replicates share a pretraining seed")
+    return problems
+
+
+def protocol_identity() -> dict:
+    return {"planner_version": PLANNER_VERSION, "research_config_version": IJCAI_RESEARCH_CONFIG_VERSION}
