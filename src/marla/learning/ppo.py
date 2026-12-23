@@ -358,7 +358,7 @@ def _replay_chunk(
 
         z = out.z
         previous_action_embedding = out.action_embeddings[record.selected_action_index]
-        previous_reward = record.training_reward
+        previous_reward = policy.recurrent_reward_input(record.nasimemu_reward, record.training_reward)
         previous_query = float(record.sampled_query)
 
     return ReplayOutputs(
@@ -514,7 +514,7 @@ def _replay_chunk_z_only(policy: RecurrentPolicy, chunk: SequenceChunk, device: 
         zs.append(z)
 
         previous_action_embedding = action_embeddings[record.selected_action_index]
-        previous_reward = record.training_reward
+        previous_reward = policy.recurrent_reward_input(record.nasimemu_reward, record.training_reward)
         previous_query = float(record.sampled_query)
 
     return torch.stack(zs)
@@ -1210,7 +1210,7 @@ def compute_policy_probe(
 
                 z = out.z
                 previous_action_embedding = out.action_embeddings[record.selected_action_index]
-                previous_reward = record.training_reward
+                previous_reward = policy.recurrent_reward_input(record.nasimemu_reward, record.training_reward)
                 previous_query = float(record.sampled_query)
 
     result: dict[str, float | None] = {

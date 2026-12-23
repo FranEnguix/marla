@@ -73,6 +73,7 @@ def test_condition_b_end_to_end_with_scripted_advisor(tmp_path, monkeypatch):
 
     raw = yaml.safe_load((run / "config.yaml").read_text())
     raw["policy"]["recurrent"]["previous_query_input"] = False
+    raw["policy"]["recurrent"]["previous_reward_input"] = "environment"
     (run / "config.yaml").write_text(yaml.safe_dump(raw))
     advisor = load_config(REPO / "examples/ijcai/assisted.yaml")
     _patch_consultant(monkeypatch)

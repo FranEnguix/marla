@@ -143,6 +143,8 @@ class RecurrentPolicy(nn.Module):
         # compatibility) but feeds a constant 0 in that slot at collection
         # and in every PPO replay -- see recurrent_query_input().
         self.previous_query_input_enabled = rc_cfg.previous_query_input
+        # Which reward feeds the GRU's r_{t-1} slot -- see recurrent_reward_input().
+        self.previous_reward_input = rc_cfg.previous_reward_input
         self.action_history_enabled = policy_config.action_history.enabled
         # Reconnaissance support: information-gap features join the scorer
         # context, and the information-gain predictor's detached estimate is
@@ -226,9 +228,19 @@ class RecurrentPolicy(nn.Module):
         this rule lives, used by live collection and every replay path."""
         return float(previous_query) if self.previous_query_input_enabled else 0.0
 
+    def recurrent_reward_input(self, environment_reward: float, training_reward: float) -> float:
+        """The value fed to the GRU's r_{t-1} slot after a step with this
+        environment (NASimEmu, FINISH included) reward and training reward
+        (environment reward minus consultation cost): the training reward
+        (historical) or, with ``policy.recurrent.previous_reward_input:
+        environment``, the environment reward. The single place this rule
+        lives, used by live collection and every replay path."""
+        return float(environment_reward) if self.previous_reward_input == "environment" else float(training_reward)
+
     def recurrent_input_semantics(self) -> dict:
         """Recorded in checkpoints and compared on load (see marla.learning.checkpoint)."""
-        return {"previous_query_input": bool(self.previous_query_input_enabled)}
+        return {"previous_query_input": bool(self.previous_query_input_enabled),
+                "previous_reward_input": str(self.previous_reward_input)}
 
     def advice_scale_semantics(self) -> dict | None:
         """``None`` for a policy without consultation modules."""
@@ -486,7 +498,12 @@ class RecurrentPolicy(nn.Module):
         training_reward: float,
         query: bool,
     ) -> RecurrentState:
-        """Build the next step's :class:`RecurrentState` after an action is selected."""
+        """Build the next step's :class:`RecurrentState` after an action is selected.
+
+        ``training_reward`` is the previous-reward *observation* for the next
+        step -- callers pass :meth:`recurrent_reward_input` (the training
+        reward, or the environment reward under ``previous_reward_input:
+        environment``)."""
         return RecurrentState(
             z=step_output.z.detach(),
             previous_action_embedding=step_output.action_embeddings[selected_action_index].detach(),

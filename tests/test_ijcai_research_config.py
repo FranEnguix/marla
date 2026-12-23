@@ -99,7 +99,7 @@ def test_checkpoint_round_trip_records_fixed_scale_and_recurrent_semantics(tmp_p
     assert meta.advice_scale_semantics["mode"] == "fixed"
     # the buffer holds ln 2 in float32 (0.69314718...), the value actually applied
     assert meta.advice_scale_semantics["value"] == pytest.approx(LN2, abs=1e-7)
-    assert meta.recurrent_input_semantics == {"previous_query_input": False}
+    assert meta.recurrent_input_semantics == {"previous_query_input": False, "previous_reward_input": "environment"}
     fresh = RecurrentPolicy(config.policy, consultation_enabled=True)
     load_checkpoint(path, fresh)
     assert float(fresh.advice_scale()) == float(policy.advice_scale())

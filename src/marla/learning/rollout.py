@@ -161,6 +161,9 @@ class StepRecord:
 
     initial_gru_hidden_state: torch.Tensor  # z_{t-1}, detached
     previous_action_embedding: torch.Tensor  # E(a_{t-1}), detached
+    # r_{t-1} exactly as fed to the GRU (the previous-reward observation):
+    # the training reward, or the environment reward under
+    # policy.recurrent.previous_reward_input: environment (historical name).
     previous_training_reward: float
     previous_query: bool
 
@@ -794,7 +797,9 @@ class RolloutCollector:
             next_rstate = None
             if not transition.terminated:
                 next_rstate = self._policy.advance_recurrent_state(
-                    step_out, action_index, training_reward, query=decision["sampled_query"]
+                    step_out, action_index,
+                    self._policy.recurrent_reward_input(transition.nasimemu_reward, training_reward),
+                    query=decision["sampled_query"],
                 )
 
             bootstrap_value: float | None = None

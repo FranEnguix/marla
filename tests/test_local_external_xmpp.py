@@ -136,6 +136,7 @@ def _v0_10_0_config_hash(config) -> str:
     # IJCAI research-configuration fields, all at their defaults
     assert dumped["policy"].pop("advice_scale") == {"mode": "learned", "value": None}
     assert dumped["policy"]["recurrent"].pop("previous_query_input") is True
+    assert dumped["policy"]["recurrent"].pop("previous_reward_input") == "training"
     assert dumped["experiment"].pop("labels") == {}
     assert dumped["environment"].pop("seed_collection") is None
     for agent in dumped.get("agents") or []:

@@ -75,7 +75,8 @@ class AdviceScaleMismatchError(PolicyRepresentationMismatchError):
 
 class RecurrentInputMismatchError(PolicyRepresentationMismatchError):
     """The checkpoint was trained with a different GRU input semantics
-    (``policy.recurrent.previous_query_input``) than the policy being loaded into."""
+    (``policy.recurrent.previous_query_input`` or
+    ``policy.recurrent.previous_reward_input``) than the policy being loaded into."""
 
 
 # Version of the architecture-identity metadata recorded below (advice-scale
@@ -110,8 +111,27 @@ def saved_advice_scale_semantics(data: dict) -> dict | None:
 
 
 def saved_recurrent_input_semantics(data: dict) -> dict:
-    """``{"previous_query_input": bool}``; checkpoints saved before the field existed used the historical True."""
-    return dict(data.get("recurrent_input_semantics") or {"previous_query_input": True})
+    """``{"previous_query_input": bool, "previous_reward_input": "training" | "environment"}``.
+
+    Checkpoints saved before a field existed used its historical value
+    (``previous_query_input: True``, ``previous_reward_input: "training"``);
+    a missing field is filled in, never guessed otherwise."""
+    saved = dict(data.get("recurrent_input_semantics") or {})
+    saved.setdefault("previous_query_input", True)
+    saved.setdefault("previous_reward_input", "training")
+    return saved
+
+
+def recurrent_reward_inputs_compatible(saved: dict, saved_has_consultation: bool, target_previous_reward_input: str) -> bool:
+    """Whether a checkpoint's r_{t-1} semantics match a target policy's.
+
+    Equal settings always match. A checkpoint WITHOUT consultation modules
+    never paid a consultation cost, so its training reward equalled the
+    environment reward at every step -- both settings produced identical
+    GRU inputs and it matches either target."""
+    if str(saved.get("previous_reward_input", "training")) == str(target_previous_reward_input):
+        return True
+    return not saved_has_consultation
 
 
 def recurrent_inputs_compatible(saved: dict, saved_has_consultation: bool, target_previous_query_input: bool) -> bool:
@@ -137,6 +157,15 @@ def check_architecture_semantics(data: dict, policy: RecurrentPolicy, path: str 
             f"{saved_recurrent_input_semantics(data).get('previous_query_input')!r} and consulted the Plan Maker, "
             f"but the policy is configured with policy.recurrent.previous_query_input="
             f"{policy.previous_query_input_enabled!r}. The GRU would receive an input distribution it was not "
+            "trained on; configure the policy with the checkpoint's setting."
+        )
+    if not recurrent_reward_inputs_compatible(saved_recurrent_input_semantics(data), has_consultation,
+                                              policy.previous_reward_input):
+        raise RecurrentInputMismatchError(
+            f"Checkpoint {path} was trained with previous_reward_input="
+            f"{saved_recurrent_input_semantics(data).get('previous_reward_input')!r} and consulted the Plan Maker, "
+            f"but the policy is configured with policy.recurrent.previous_reward_input="
+            f"{policy.previous_reward_input!r}. The GRU would receive an input distribution it was not "
             "trained on; configure the policy with the checkpoint's setting."
         )
     if policy.consultation_enabled and has_consultation:
@@ -301,7 +330,7 @@ class CheckpointMetadata:
     # Advice-scale semantics ({"mode": "learned", "learned_value": ...} or
     # {"mode": "fixed", "value": ...}; inferred from the state dict for
     # historical checkpoints; None without consultation modules) and GRU
-    # input semantics ({"previous_query_input": bool}).
+    # input semantics ({"previous_query_input": bool, "previous_reward_input": str}).
     advice_scale_semantics: dict | None = None
     recurrent_input_semantics: dict | None = None
     architecture_metadata_version: int | None = None

@@ -171,6 +171,8 @@ def config_hash(config: Config) -> str:
         del dumped["policy"]["advice_scale"]
     if dumped["policy"]["recurrent"].get("previous_query_input") is True:
         del dumped["policy"]["recurrent"]["previous_query_input"]
+    if dumped["policy"]["recurrent"].get("previous_reward_input") == "training":
+        del dumped["policy"]["recurrent"]["previous_reward_input"]
     if dumped["experiment"].get("labels") == {}:
         del dumped["experiment"]["labels"]
     if dumped["environment"].get("seed_collection", 0) is None:

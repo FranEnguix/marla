@@ -1,4 +1,4 @@
-# MARLA -- IJCAI research configuration v1, ASSISTED template.
+# MARLA -- IJCAI research configuration v2, ASSISTED template.
 #
 # Generated from examples/recommended_assisted.yaml plus the frozen IJCAI design
 # decisions (marla.campaign.protocol, IJCAI_RESEARCH_CONFIG_VERSION):
@@ -6,6 +6,10 @@
 #     and evaluation, excluded from optimization;
 #   - no previous-consultation indicator in the GRU input
 #     (policy.recurrent.previous_query_input: false), in all four conditions;
+#   - the GRU's previous-reward input r_{t-1} is the environment reward (FINISH
+#     reward included), never the consultation cost, in all four conditions
+#     (policy.recurrent.previous_reward_input: environment); the PPO objective
+#     still subtracts the 0.10 consultation cost (research config ijcai-v2);
 #   - Plan Maker chronological history OFF, subnet scan status ON, subnet
 #     discouragement OFF, privileged stop supervision OFF; completion
 #     predictor, exploration-aware stop features and RL host-action history ON;
@@ -25,7 +29,7 @@ experiment:
   seed: 0
   labels:
     protocol: marla-ijcai
-    protocol_version: '1'
+    protocol_version: '2'
 execution:
   mode: local
   embedded_xmpp_server: false
@@ -63,6 +67,7 @@ policy:
     hidden_size: 128
     sequence_length: 64
     previous_query_input: false
+    previous_reward_input: environment
   ppo:
     total_environment_steps: 32768
     steps_per_env: 256

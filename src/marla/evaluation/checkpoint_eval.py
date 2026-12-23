@@ -200,7 +200,9 @@ def build_inference_assistance_policy(
     scale comes from ``advisor_config.policy.advice_scale`` and must be fixed.
     The run must have been trained with ``policy.recurrent.previous_query_input:
     false`` so its GRU never receives a consultation indicator it was not
-    trained with. Nothing is borrowed from an assisted checkpoint."""
+    trained with, and with ``policy.recurrent.previous_reward_input:
+    environment`` so its r_{t-1} never carries a consultation cost.
+    Nothing is borrowed from an assisted checkpoint."""
     if config.consultation.mode == "learned":
         raise InferenceAssistanceError("inference-only assistance needs an independently trained (consultation disabled) run")
     data = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
@@ -210,6 +212,11 @@ def build_inference_assistance_policy(
         raise InferenceAssistanceError(
             "inference-only assistance needs a run trained with policy.recurrent.previous_query_input: false "
             "(otherwise the frozen GRU would receive consultation indicators it never saw in training)"
+        )
+    if config.policy.recurrent.previous_reward_input != "environment":
+        raise InferenceAssistanceError(
+            "inference-only assistance needs a run trained with policy.recurrent.previous_reward_input: environment "
+            "(otherwise the frozen GRU would see r_{t-1} lowered by consultation costs it never paid in training)"
         )
     advice = advisor_config.policy.advice_scale
     if advice.mode != "fixed":

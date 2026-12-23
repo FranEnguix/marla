@@ -215,6 +215,17 @@ class RecurrentConfig(MarlaBaseModel):
     # see docs/ijcai_protocol.rst.) Recorded in checkpoints and checked on
     # load and warm start. config_hash omits the default True.
     previous_query_input: bool = True
+    # Which reward the GRU sees as r_{t-1} (the previous-reward observation):
+    # "training" (the default, historical) = NASimEmu reward (FINISH reward
+    # included) minus the consultation cost of that decision -- a policy can
+    # then infer from r_{t-1} whether it consulted; "environment" = the
+    # NASimEmu reward alone (FINISH reward included), identical for every
+    # experimental condition given the same observations and actions. The
+    # PPO objective always uses the training reward (cost subtracted); only
+    # the recurrent observation changes. Applied at collection and in every
+    # PPO replay, recorded in checkpoints and checked on load and warm start.
+    # config_hash omits the default "training".
+    previous_reward_input: Literal["training", "environment"] = "training"
 
 
 class ConstantSchedulerConfig(MarlaBaseModel):
