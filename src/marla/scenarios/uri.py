@@ -35,9 +35,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from marla.scenarios import solvable_scenario_path
+from marla.scenarios import benchmark_resource_path, solvable_scenario_path
 
 MARLA_SCENARIO_URI_PREFIX = "marla://"
+# The packaged IJCAI scenario benchmark: marla-benchmark://easy.v2.yaml (a
+# family definition) or marla-benchmark://easy_train.csv (a frozen seed list).
+MARLA_BENCHMARK_URI_PREFIX = "marla-benchmark://"
 
 
 class ScenarioReferenceError(ValueError):
@@ -56,6 +59,8 @@ def resolve_scenario_reference(reference: str, config_dir: Path) -> str:
     resolved against (a config file's own directory) -- irrelevant for
     ``marla://`` references, which never depend on it.
     """
+    if reference.startswith(MARLA_BENCHMARK_URI_PREFIX):
+        return str(resolve_benchmark_reference(reference))
     if reference.startswith(MARLA_SCENARIO_URI_PREFIX):
         name = reference[len(MARLA_SCENARIO_URI_PREFIX) :]
         return str(_resolve_marla_scenario_name(name, reference))
@@ -84,5 +89,20 @@ def _resolve_marla_scenario_name(name: str, original_reference: str) -> Path:
         )
     try:
         return solvable_scenario_path(name)
+    except FileNotFoundError as exc:
+        raise ScenarioReferenceError(str(exc)) from exc
+
+
+def resolve_benchmark_reference(reference: str) -> Path:
+    """``marla-benchmark://<bare filename>`` -> the packaged benchmark file
+    (same no-path-traversal rule as ``marla://``)."""
+    name = reference[len(MARLA_BENCHMARK_URI_PREFIX):]
+    if not name or "/" in name or "\\" in name or ".." in name:
+        raise ScenarioReferenceError(
+            f"Invalid benchmark reference {reference!r}: expected marla-benchmark://<bare filename>, "
+            "e.g. marla-benchmark://hard.v2.yaml or marla-benchmark://hard_train.csv"
+        )
+    try:
+        return benchmark_resource_path(name)
     except FileNotFoundError as exc:
         raise ScenarioReferenceError(str(exc)) from exc

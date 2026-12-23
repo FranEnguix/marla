@@ -69,6 +69,23 @@ def solvable_scenario_path(name: str) -> Path:
     return path
 
 
+def benchmark_dir() -> Path:
+    """Directory of the IJCAI scenario benchmark (four certified families,
+    their registry ``benchmark.yaml`` and frozen seed lists in ``seeds/``)."""
+    return Path(str(resources.files("marla.scenarios") / "benchmark"))
+
+
+def benchmark_resource_path(name: str) -> Path:
+    """Resolve a bare benchmark filename: a scenario (``easy.v2.yaml``), the
+    registry (``benchmark.yaml``) or a seed list (``easy_train.csv``, looked up
+    in ``seeds/``). Raises :class:`FileNotFoundError` if absent."""
+    base = benchmark_dir()
+    for candidate in (base / name, base / "seeds" / name):
+        if candidate.is_file():
+            return candidate
+    raise FileNotFoundError(f"No MARLA benchmark resource named {name!r} in {base}")
+
+
 def diagnostic_scenarios_dir() -> Path:
     """Directory containing MARLA's small, deterministic, hand-authored
     micro-scenarios used to prove the action/target compatibility
