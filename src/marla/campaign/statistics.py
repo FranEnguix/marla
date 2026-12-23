@@ -56,21 +56,58 @@ def _paired_arrays(a: dict, b: dict) -> list[tuple[np.ndarray, np.ndarray]]:
     return pairs
 
 
-def sign_flip_p_value(differences: list[float]) -> float | None:
-    """Exact two-sided sign-flip permutation p-value of the mean difference (R <= 16)."""
+EXACT_SIGN_FLIP_MAX_UNITS = 16
+
+
+def sign_flip_p_value(differences: list[float], *, n_resamples: int = 100_000, seed: int = 0,
+                      method: str = "auto") -> float | None:
+    """Two-sided sign-flip permutation p-value of the mean difference.
+
+    ``method="exact"`` enumerates all 2^n sign patterns (n <= 16);
+    ``"monte_carlo"`` draws ``n_resamples`` random sign patterns from a seeded
+    PCG64 stream and returns ``(count + 1) / (n_resamples + 1)`` (a valid,
+    slightly conservative p-value); ``"auto"`` is exact up to 16 units and
+    Monte Carlo above (e.g. pooled difficulty x replicate units)."""
     d = np.asarray(differences, float)
     if d.size == 0:
         return None
-    if d.size > 16:
-        raise ValueError("exact sign-flip enumeration supports at most 16 replicates")
+    if method == "auto":
+        method = "exact" if d.size <= EXACT_SIGN_FLIP_MAX_UNITS else "monte_carlo"
     observed = abs(d.mean())
+    if method == "exact":
+        if d.size > EXACT_SIGN_FLIP_MAX_UNITS:
+            raise ValueError("exact sign-flip enumeration supports at most 16 units; use method='monte_carlo'")
+        count = 0
+        total = 0
+        for signs in itertools.product((1.0, -1.0), repeat=d.size):
+            total += 1
+            if abs((d * np.asarray(signs)).mean()) >= observed - 1e-12:
+                count += 1
+        return count / total
+    if method != "monte_carlo":
+        raise ValueError(f"unknown method {method!r}")
+    rng = np.random.default_rng(seed)
     count = 0
-    total = 0
-    for signs in itertools.product((1.0, -1.0), repeat=d.size):
-        total += 1
-        if abs((d * np.asarray(signs)).mean()) >= observed - 1e-12:
-            count += 1
-    return count / total
+    remaining = int(n_resamples)
+    while remaining > 0:
+        batch = min(remaining, 10_000)
+        signs = rng.choice((-1.0, 1.0), size=(batch, d.size))
+        count += int(np.sum(np.abs((signs * d).mean(axis=1)) >= observed - 1e-12))
+        remaining -= batch
+    return (count + 1) / (n_resamples + 1)
+
+
+def pooled_sign_flip(differences_by_unit: dict, **kwargs) -> dict:
+    """Sign-flip test over pooled units (e.g. ``(difficulty, replicate)`` keys).
+
+    Assumes the sign of the effect is shared across the pooled strata; report
+    it next to the per-difficulty estimates, never instead of them."""
+    keys = sorted(differences_by_unit, key=str)
+    diffs = [float(differences_by_unit[k]) for k in keys]
+    method = "exact" if len(diffs) <= EXACT_SIGN_FLIP_MAX_UNITS else "monte_carlo"
+    return {"units": len(diffs), "mean_difference": float(np.mean(diffs)) if diffs else None,
+            "method": method, "p_value": sign_flip_p_value(diffs, method=method, **kwargs),
+            "minimum_attainable_p": minimum_attainable_p(len(diffs)) if diffs else None}
 
 
 def minimum_attainable_p(replicates: int) -> float:
@@ -124,7 +161,7 @@ def paired_difference(scores: dict, a: str, b: str, n_boot: int = 2000, seed: in
         relative_difference=None if mean_a == 0 else diff / mean_a,
         effect_size_dz=None if sd in (None, 0.0) else diff / sd,
         ci_low=float(np.quantile(boots, alpha)), ci_high=float(np.quantile(boots, 1 - alpha)),
-        p_value=sign_flip_p_value(list(per_rep)) if r <= 16 else None,
+        p_value=sign_flip_p_value(list(per_rep), seed=seed),
         minimum_attainable_p=minimum_attainable_p(r),
     )
 
