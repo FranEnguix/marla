@@ -1208,7 +1208,8 @@ class RolloutCollector:
                 # Charged with the request's recorded latency (equivalent
                 # GPU-seconds, also for cache replays -- see
                 # marla.metrics.resource_accounting).
-                self._budget.charge((result.latency_ms or 0.0) / 1000.0, self._episode_steps)
+                self._budget.charge((result.latency_ms or 0.0) / 1000.0, self._episode_steps,
+                                    cache_hit=plan_maker_cache_hit)
             plan_maker_input_tokens = result.input_tokens
             plan_maker_output_tokens = result.output_tokens
             plan_maker_total_tokens = result.total_tokens

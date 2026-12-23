@@ -36,6 +36,28 @@ Accounting rules:
   it completes, is charged, and the run is labelled incomplete by the caller;
 * overhead (``load``, ``compile``, ``warmup``, ``communication``) is
   recorded separately and never mixed into per-request latency.
+
+Budget semantics (per-episode consultation allowance, see
+:class:`marla.evaluation.consultation_strategy.ConsultationBudget`):
+
+* the nominal allowance ``B`` is a **soft ceiling**: consultations are
+  admitted while the equivalent seconds spent are below ``B``; an admitted
+  request completes (with its correction rounds) and is charged in full, so
+  per-episode expenditure can exceed ``B`` by at most one request -- the
+  *overrun*, recorded as ``budget_overshoot_gpu_seconds``;
+* budgets are charged with **equivalent uncached** seconds in every
+  condition (B and D alike), so execution order and cache state cannot
+  change what a condition may spend; ``budget_physical_inference_gpu_seconds``
+  (cache misses), ``budget_cache_replays`` and
+  ``budget_logical_consultations`` are recorded next to it;
+* the latency charged is the Plan Maker's measured generation time summed over
+  attempts (``DirectConsultant`` in evaluation); in SPADE training runs the
+  orchestrator's request round trip, which also contains messaging time --
+  a ``communication`` overhead that offline evaluation does not have;
+* model loading, compilation and warm-up are job overhead (GPU allocation
+  time), never charged to an episode allowance;
+* total GPU allocation of a job = load + compile + warm-up + physical
+  inference + idle time while the policy and simulator run between requests.
 """
 
 from __future__ import annotations

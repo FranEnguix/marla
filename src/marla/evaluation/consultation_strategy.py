@@ -39,6 +39,18 @@ accounting rules in :mod:`marla.metrics.resource_accounting`). A consultation
 is admitted only while ``remaining > 0``; the last admitted request may
 overshoot and the overshoot is recorded. No pacing, no forced spending, no
 dependence on test outcomes.
+
+The allowance is a **soft ceiling**, not a strict maximum: a request
+admitted while ``remaining > 0`` always completes (including its schema
+correction rounds) and is charged in full, so an episode may spend up to
+``allowance + one request`` (the measured overrun is ``overshoot``). Charges
+are *equivalent uncached* GPU-seconds: a cache replay is charged the latency
+recorded when the response was originally generated, never zero, so a
+condition gains nothing from another condition having filled the cache
+first. Physical inference time (cache misses only), cache replays and the
+logical consultation count are recorded separately. Model loading,
+compilation, warm-up and messaging overhead are never charged to an
+episode's allowance (they are job overhead, see ``ResourceLedger``).
 """
 
 from __future__ import annotations
@@ -139,10 +151,14 @@ class ConsultationBudget:
     refused; consumption is still recorded)."""
 
     allowance_gpu_seconds: float | None
-    consumed: float = 0.0
+    consumed: float = 0.0          # equivalent uncached GPU-seconds (what the allowance is charged with)
+    physical_consumed: float = 0.0  # GPU-seconds of requests that really ran inference (cache misses)
     exhausted_at_step: int | None = None
     refused: int = 0
-    admitted: int = 0
+    admitted: int = 0              # logical consultations (cache replays included)
+    cache_hits: int = 0
+    largest_charge: float = 0.0
+    CEILING_SEMANTICS = "soft"
 
     def __post_init__(self) -> None:
         if self.allowance_gpu_seconds is not None and self.allowance_gpu_seconds < 0:
@@ -150,9 +166,12 @@ class ConsultationBudget:
 
     def reset(self) -> None:
         self.consumed = 0.0
+        self.physical_consumed = 0.0
         self.exhausted_at_step = None
         self.refused = 0
         self.admitted = 0
+        self.cache_hits = 0
+        self.largest_charge = 0.0
 
     @property
     def remaining(self) -> float | None:
@@ -168,9 +187,17 @@ class ConsultationBudget:
             self.exhausted_at_step = step
         return False
 
-    def charge(self, gpu_seconds: float, step: int) -> None:
+    def charge(self, gpu_seconds: float, step: int, *, cache_hit: bool = False) -> None:
+        """Charge one admitted consultation with its *equivalent uncached*
+        GPU-seconds (for a cache replay: the originally recorded latency)."""
+        seconds = max(0.0, float(gpu_seconds))
         self.admitted += 1
-        self.consumed += max(0.0, float(gpu_seconds))
+        self.consumed += seconds
+        self.largest_charge = max(self.largest_charge, seconds)
+        if cache_hit:
+            self.cache_hits += 1
+        else:
+            self.physical_consumed += seconds
         if self.allowance_gpu_seconds is not None and self.remaining <= 0 and self.exhausted_at_step is None:
             self.exhausted_at_step = step
 
@@ -189,4 +216,12 @@ class ConsultationBudget:
             "budget_exhausted_at_step": self.exhausted_at_step,
             "budget_refused_consultations": self.refused,
             "budget_overshoot_gpu_seconds": self.overshoot,
+            "budget_ceiling_semantics": self.CEILING_SEMANTICS,
+            "budget_logical_consultations": self.admitted,
+            "budget_cache_replays": self.cache_hits,
+            "budget_physical_inference_gpu_seconds": self.physical_consumed,
+            "budget_equivalent_inference_gpu_seconds": self.consumed,
+            "budget_largest_single_charge_gpu_seconds": self.largest_charge,
+            "budget_unused_gpu_seconds": (None if self.allowance_gpu_seconds is None
+                                          else max(0.0, self.allowance_gpu_seconds - self.consumed)),
         }

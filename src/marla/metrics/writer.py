@@ -89,6 +89,8 @@ _EPISODES_FIELDS = [
     "scenario_fingerprint", "plan_maker_cache_hits",
     "budget_allowance_gpu_seconds", "budget_consumed_gpu_seconds", "budget_remaining_gpu_seconds",
     "budget_exhausted", "budget_exhausted_at_step", "budget_refused_consultations", "budget_overshoot_gpu_seconds",
+    "budget_ceiling_semantics", "budget_logical_consultations", "budget_cache_replays",
+    "budget_physical_inference_gpu_seconds", "budget_equivalent_inference_gpu_seconds", "budget_largest_single_charge_gpu_seconds", "budget_unused_gpu_seconds",
 ]
 
 _DECISIONS_FIELDS = [
@@ -900,6 +902,8 @@ def _episode_row(config: Config, summary: EpisodeSummary) -> dict[str, Any]:
             "budget_allowance_gpu_seconds": None, "budget_consumed_gpu_seconds": None,
             "budget_remaining_gpu_seconds": None, "budget_exhausted": None, "budget_exhausted_at_step": None,
             "budget_refused_consultations": None, "budget_overshoot_gpu_seconds": None,
+            "budget_ceiling_semantics": None, "budget_logical_consultations": None, "budget_cache_replays": None,
+            "budget_physical_inference_gpu_seconds": None, "budget_equivalent_inference_gpu_seconds": None, "budget_largest_single_charge_gpu_seconds": None, "budget_unused_gpu_seconds": None,
         }),
     }
 
