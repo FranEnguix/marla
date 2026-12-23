@@ -7,7 +7,8 @@
   assisted continuation (``assisted``), both warm-started from that parent;
 * per continuation pair: the principal evaluations of the four conditions in
   every evaluation mode (A, B on the independent checkpoint; C, D on the
-  assisted checkpoint), the validation runs they need, and the secondary
+  assisted checkpoint), the stochastic validation runs of A and C (the
+  baseline's feed condition B's calibration), and the secondary
   experiments the spec enables.
 
 Every job records its dependencies, its inputs (parent checkpoint, seed
@@ -54,7 +55,7 @@ from marla.campaign.protocol import (
     IJCAI_RESEARCH_CONFIG_VERSION,
 )
 
-PLANNER_VERSION = "ijcai-campaign-planner-v2"
+PLANNER_VERSION = "ijcai-campaign-planner-v3"
 EXECUTION_ENV_VAR = "MARLA_CAMPAIGN_EXECUTE"
 
 
@@ -289,6 +290,10 @@ def _eval_job(spec, d, r, src, job_id, condition, mode, split, episodes, llm, ex
                research_questions=rqs, pending_parameters=pending, blockers=list(blockers))
 
 
+# Conditions with a stochastic validation run (LLM-free; see _evaluation_jobs).
+STOCHASTIC_VALIDATION_CONDITIONS = ("baseline", "assisted_autonomous")
+
+
 def _evaluation_jobs(spec: CampaignSpec, d: str, r: int, cont: dict, blockers: list[str]) -> list[Job]:
     out = []
     tag = f"{d}_r{r}"
@@ -299,12 +304,16 @@ def _evaluation_jobs(spec: CampaignSpec, d: str, r: int, cont: dict, blockers: l
         out.append(_eval_job(spec, d, r, src, f"eval_{condition}_stochastic_test_{tag}", condition, "stochastic",
                              "test", spec.test_episodes, c.llm_at_evaluation, "principal", {}, pending,
                              list(c.research_questions), blockers))
-        # Validation: stochastic validation run of every condition (symmetry; the
-        # baseline's validation trajectories are the ONLY input of condition B's
-        # calibration -- D's validation run is never used for it).
-        out.append(_eval_job(spec, d, r, src, f"eval_{condition}_stochastic_validation_{tag}", condition,
-                             "stochastic", "validation", spec.validation_episodes, c.llm_at_evaluation,
-                             "validation", {}, pending, list(c.research_questions), blockers))
+        # Validation: a stochastic validation run of the two LLM-free conditions
+        # only. The baseline's validation trajectories are the ONLY input of
+        # condition B's calibration; C's run is its paired counterpart. Stochastic
+        # evaluation calibrates no threshold, so B and D need no stochastic
+        # validation run (they are not charged by the cost model either); their
+        # greedy threshold sweeps, when greedy evaluation is planned, are below.
+        if condition in STOCHASTIC_VALIDATION_CONDITIONS:
+            out.append(_eval_job(spec, d, r, src, f"eval_{condition}_stochastic_validation_{tag}", condition,
+                                 "stochastic", "validation", spec.validation_episodes, c.llm_at_evaluation,
+                                 "validation", {}, pending, list(c.research_questions), blockers))
         greedy = "greedy" in spec.evaluation_modes or (
             condition in spec.greedy_conditions and d in spec.greedy_difficulties)
         if greedy:
@@ -406,8 +415,10 @@ def validate_plan(jobs: list[Job]) -> list[str]:
         seeds = {json.dumps(m.seeds, sort_keys=True) for m in members}
         if len(seeds) != 1:
             problems.append(f"{key}: conditions do not share evaluation seeds")
-        if {m.condition for m in members} != set(CONDITIONS):
-            problems.append(f"{key}: not every principal condition is present")
+        expected_conditions = (set(CONDITIONS) if key[3] == "test" or key[2] != "stochastic"
+                               else set(STOCHASTIC_VALIDATION_CONDITIONS))
+        if {m.condition for m in members} != expected_conditions:
+            problems.append(f"{key}: not every expected condition is present")
     seen: dict = {}
     for j in jobs:
         if j.kind != "evaluation":

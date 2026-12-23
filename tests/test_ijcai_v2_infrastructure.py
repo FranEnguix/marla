@@ -149,7 +149,7 @@ def test_p1plus_package_contents_and_counts():
     jobs = build_plan(_spec(replicates=3))
     assert validate_plan(jobs) == []
     s = plan_summary(jobs)
-    assert s["by_kind"] == {"pretrain": 12, "independent": 12, "assisted": 12, "evaluation": 3 * 4 * 8 + 3 * 2 * 3,
+    assert s["by_kind"] == {"pretrain": 12, "independent": 12, "assisted": 12, "evaluation": 3 * 4 * 6 + 3 * 2 * 3,
                             "calibration": 4}
     controls = [j for j in jobs if j.experiment not in ("principal", "validation", "training",
                                                         "condition-b-calibration")]
@@ -160,7 +160,24 @@ def test_p1plus_package_contents_and_counts():
     # no duplicates of principal conditions: no B-Mid, no NO_QUERY or learned-consultation copies
     names = " ".join(j.job_id for j in controls)
     assert "B-Mid" not in names and "no_consultation" not in names and "learned_consultation" not in names
-    assert s["evaluation_episodes"] == 3 * 4 * (4 * 20 + 4 * 10) + 3 * 2 * 3 * 20
+    assert s["evaluation_episodes"] == 3 * 4 * (4 * 20 + 2 * 10) + 3 * 2 * 3 * 20
+
+
+def test_stochastic_validation_runs_only_the_llm_free_conditions():
+    """B and D need no stochastic validation run (no threshold to calibrate; B's
+    calibration reads the baseline's), matching the cost model, which charges none."""
+    jobs = build_plan(_spec("P1", replicates=2))
+    val = [j for j in jobs if j.experiment == "validation"]
+    assert {j.condition for j in val} == {"baseline", "assisted_autonomous"}
+    assert not any(j.llm for j in val)
+    assert validate_plan(jobs) == []
+    # greedy threshold sweeps on validation are still planned for every condition
+    greedy = build_plan(package_spec("P1", name="t", replicates=1, test_episodes=20, validation_episodes=10,
+                                     pretraining_steps=65_536, continuation_steps=4_096, difficulties=("medium",),
+                                     evaluation_modes=("stochastic", "greedy")))
+    sweeps = {j.condition for j in greedy if j.mode == "greedy_threshold_sweep"}
+    assert sweeps == {"baseline", "inference_assistance", "assisted_autonomous", "assisted_full"}
+    assert validate_plan(greedy) == []
 
 
 def test_resource_sensitivity_never_duplicates_the_principal_allowance():
