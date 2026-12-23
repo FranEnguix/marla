@@ -47,6 +47,7 @@ from marla.environment.visible_facts import (
 )
 from marla.evaluation.overrides import EvaluationOverrides
 from marla.evaluation.sampling import EvaluationSampler
+from marla.scenarios.seed_collection import SeedSchedule
 from marla.messaging import telemetry
 from marla.learning.decision import (
     FinalDecision,
@@ -79,6 +80,8 @@ class ConsultationResult:
     reasoning_tokens: int | None = None
     # Accepted responses to a request that asked for it (schema 1.6).
     subnet_discouragement: float | None = None
+    # True when the response was replayed from an advisory cache (no inference).
+    cache_hit: bool = False
 
 
 @dataclass(frozen=True)
@@ -332,6 +335,16 @@ class StepRecord:
     normalized_advice: list[float] | None = None
     beta: float | None = None
     alpha: float | None = None
+    # IJCAI experimental controls (None outside assisted evaluation controls):
+    # who decided to query (learned_gate | forced_never | forced_always |
+    # predefined), the predefined strategy's probability, whether a budget
+    # refused the consultation, the episode's remaining allowance before this
+    # decision, and whether the advisory response came from a cache.
+    query_source: str | None = None
+    strategy_query_probability: float | None = None
+    budget_refused: bool | None = None
+    budget_remaining_gpu_seconds: float | None = None
+    plan_maker_cache_hit: bool | None = None
 
 
 @dataclass
@@ -415,6 +428,18 @@ class EpisodeSummary:
     sensitive_targets_total: int | None = None
     sensitive_targets_with_root_final: int | None = None
     sensitive_targets_remaining_final: int | None = None
+    # Scenario provenance: the effective realization seed and regeneration
+    # attempt NASimEmuAdapter reported for this episode, and -- when the
+    # episode seed came from an explicit seed collection -- the collection
+    # row index, split and recorded exact realization fingerprint.
+    realization_seed: int | None = None
+    regeneration_attempt: int | None = None
+    seed_collection_index: int | None = None
+    seed_collection_split: str | None = None
+    scenario_fingerprint: str | None = None
+    # Consultation budget bookkeeping (evaluation controls; None otherwise).
+    budget: dict | None = None
+    plan_maker_cache_hits: int = 0
 
 
 class RolloutCollector:
@@ -441,6 +466,9 @@ class RolloutCollector:
         evaluation_sampler: EvaluationSampler | None = None,
         consultation_options: ConsultationOptions | None = None,
         deterministic_stop_threshold: float | None = None,
+        seed_schedule: SeedSchedule | None = None,
+        consultation_sampling_seed: int | None = None,
+        max_episodes: int | None = None,
     ) -> None:
         """``episode_id_offset``/``env_index``: multi-environment PPO
         collection support (spec: the 2048-transition, 4-independent-
@@ -506,6 +534,31 @@ class RolloutCollector:
         self._env_index = env_index
         self._evaluation_sampler = evaluation_sampler
         self._consultation_options = consultation_options or ConsultationOptions()
+        # Explicit seed collection (marla.scenarios.seed_collection): every
+        # episode seed comes from it; no sequential fallback.
+        self._seed_schedule = seed_schedule
+        self._episode_seed_entry = None
+        # Predefined consultation strategy and per-episode budget.
+        self._strategy = None
+        self._budget = None
+        if overrides is not None and overrides.query_strategy is not None:
+            from marla.evaluation.consultation_strategy import ConsultationStrategy
+
+            if consultation_sampling_seed is None:
+                raise ValueError("a predefined consultation strategy needs consultation_sampling_seed")
+            self._strategy = ConsultationStrategy(overrides.query_strategy, int(consultation_sampling_seed))
+        if overrides is not None and consultation_enabled:
+            from marla.evaluation.consultation_strategy import ConsultationBudget
+
+            self._budget = ConsultationBudget(overrides.consultation_allowance_gpu_seconds)
+        self._episode_cache_hits = 0
+        # Evaluation episode cap: once this many episodes have ended, collect()
+        # returns instead of starting another (no extra episode, no extra seed,
+        # no discarded consultations). None = the step budget alone decides.
+        if max_episodes is not None and max_episodes < 1:
+            raise ValueError("max_episodes must be >= 1")
+        self._max_episodes = max_episodes
+        self._completed_episodes = 0
 
         self._episode_id = episode_id_offset
         # Episode-local evidence/host-action memory of this one stream.
@@ -537,10 +590,33 @@ class RolloutCollector:
         """
         return self._seed_counter
 
+    @property
+    def seed_schedule(self):
+        return self._seed_schedule
+
     def _start_new_episode(self) -> None:
-        seed = self._seed_counter
+        if self._seed_schedule is not None:
+            entry = self._seed_schedule.next_entry()
+            seed = entry.requested_seed
+        else:
+            entry = None
+            seed = self._seed_counter
         self._seed_counter += 1
         self._state = self._adapter.reset(seed=seed)
+        self._episode_seed_entry = entry
+        realization = getattr(self._adapter, "realization_seed", None)
+        if entry is not None and realization is not None \
+                and int(realization) != entry.realization_seed:
+            raise RuntimeError(
+                f"seed collection {self._seed_schedule.collection.path} index {entry.index}: requested seed "
+                f"{seed} produced realization seed {realization}, the collection records "
+                f"{entry.realization_seed} -- the realization is not reproduced"
+            )
+        if self._strategy is not None:
+            self._strategy.start_episode(seed)
+        if self._budget is not None:
+            self._budget.reset()
+        self._episode_cache_hits = 0
         self._rstate = self._policy.initial_recurrent_state()
         self._action_memory.reset()
         self._episode_id += 1
@@ -797,6 +873,11 @@ class RolloutCollector:
                 normalized_advice=decision["normalized_advice"],
                 beta=decision["beta"],
                 alpha=decision["alpha"],
+                query_source=decision["query_source"],
+                strategy_query_probability=decision["strategy_query_probability"],
+                budget_refused=decision["budget_refused"],
+                budget_remaining_gpu_seconds=decision["budget_remaining_gpu_seconds"],
+                plan_maker_cache_hit=decision["plan_maker_cache_hit"],
                 selected_action_type=selected.action_type,
                 objective_satisfied=objective_satisfied_now,
                 objective_became_satisfied=objective_became_satisfied,
@@ -885,10 +966,26 @@ class RolloutCollector:
                         sensitive_targets_total=sensitive_targets_total,
                         sensitive_targets_with_root_final=sensitive_targets_total - sensitive_targets_remaining,
                         sensitive_targets_remaining_final=sensitive_targets_remaining,
+                        realization_seed=getattr(self._adapter, "realization_seed", None),
+                        regeneration_attempt=getattr(self._adapter, "regeneration_attempt", None),
+                        seed_collection_index=(
+                            self._episode_seed_entry.index if self._episode_seed_entry is not None else None
+                        ),
+                        seed_collection_split=(
+                            self._episode_seed_entry.split if self._episode_seed_entry is not None else None
+                        ),
+                        scenario_fingerprint=(
+                            self._episode_seed_entry.exact_fingerprint if self._episode_seed_entry is not None else None
+                        ),
+                        budget=self._budget.summary() if self._budget is not None else None,
+                        plan_maker_cache_hits=self._episode_cache_hits,
                     )
                 )
                 self._state = None
                 self._rstate = None
+                self._completed_episodes += 1
+                if self._max_episodes is not None and self._completed_episodes >= self._max_episodes:
+                    break
                 if i < num_steps - 1:
                     self._start_new_episode()
             else:
@@ -957,6 +1054,11 @@ class RolloutCollector:
             "normalized_advice": None,
             "beta": None,
             "alpha": None,
+            "query_source": None,
+            "strategy_query_probability": None,
+            "budget_refused": None,
+            "budget_remaining_gpu_seconds": None,
+            "plan_maker_cache_hit": None,
         }
         num_ordinary = step_out.num_ordinary_actions
 
@@ -984,14 +1086,26 @@ class RolloutCollector:
             )
             return decision
 
-        query_probability = compute_query_probability(self._policy, step_out, self._consultation_cost, query_context)
-        # query_probability is always computed and recorded (for comparison)
+        # query_probability is computed and recorded (for comparison)
         # regardless of query_mode -- only which of NO_QUERY/ALWAYS_QUERY/the
-        # gate's own decision actually gets *sampled* is overridden.
+        # predefined strategy/the gate's own decision actually gets *sampled*
+        # is overridden. gate_available=False (inference-only assistance of a
+        # checkpoint without a trained gate) never evaluates the gate.
+        gate_available = self._overrides is None or self._overrides.gate_available
+        query_probability = (
+            compute_query_probability(self._policy, step_out, self._consultation_cost, query_context)
+            if gate_available else None
+        )
+        strategy_probability = None
         if self._overrides is not None and self._overrides.query_mode == "never":
-            sampled_query = False
+            sampled_query, query_source = False, "forced_never"
         elif self._overrides is not None and self._overrides.query_mode == "always":
-            sampled_query = True
+            sampled_query, query_source = True, "forced_always"
+        elif self._overrides is not None and self._overrides.query_mode == "predefined":
+            assert self._strategy is not None
+            base_entropy = float(torch.distributions.Categorical(probs=step_out.base_probs.detach()).entropy())
+            sampled_query, strategy_probability = self._strategy.decide(base_entropy, num_ordinary)
+            query_source = "predefined"
         elif self._deterministic:
             sampled_query = bool(query_probability.detach().item() >= 0.5)
         elif self._evaluation_sampler is not None:
@@ -1000,8 +1114,18 @@ class RolloutCollector:
         else:
             query_dist = torch.distributions.Bernoulli(probs=query_probability.detach())
             sampled_query = bool(query_dist.sample().item())
+        if self._overrides is None or self._overrides.query_mode == "learned":
+            query_source = "learned_gate"
+        budget_refused = None
+        budget_remaining = None
+        if self._budget is not None:
+            budget_remaining = self._budget.remaining
+            budget_refused = False
+            if sampled_query and not self._budget.admits(self._episode_steps):
+                sampled_query, budget_refused = False, True
 
         consultation_cost = 0.0
+        plan_maker_cache_hit = None
         plan_maker_confidence = None
         plan_maker_scores: list[float] | None = None
         plan_maker_request_id: str | None = None
@@ -1072,6 +1196,14 @@ class RolloutCollector:
             plan_maker_response_status = result.status
             self._action_memory.record_consultation(self._episode_steps, accepted=result.status == "accepted")
             plan_maker_latency_ms = result.latency_ms
+            plan_maker_cache_hit = bool(getattr(result, "cache_hit", False))
+            if plan_maker_cache_hit:
+                self._episode_cache_hits += 1
+            if self._budget is not None:
+                # Charged with the request's recorded latency (equivalent
+                # GPU-seconds, also for cache replays -- see
+                # marla.metrics.resource_accounting).
+                self._budget.charge((result.latency_ms or 0.0) / 1000.0, self._episode_steps)
             plan_maker_input_tokens = result.input_tokens
             plan_maker_output_tokens = result.output_tokens
             plan_maker_total_tokens = result.total_tokens
@@ -1096,10 +1228,22 @@ class RolloutCollector:
             else:
                 plan_maker_validation_status = "rejected"
 
+        fixed_trust = self._overrides.fixed_trust if self._overrides is not None else None
         final_decision = compute_final_decision(
             self._policy, step_out, sampled_query, plan_maker_confidence, consulted_indices_tensor,
             subnet_discouragement=discouragement_tensor,
+            **({"fixed_trust": fixed_trust} if fixed_trust is not None else {}),
         )
+        if (
+            self._overrides is not None and self._overrides.advice_application == "ignore"
+            and final_decision.normalized_advice is not None
+        ):
+            # Advice obtained and recorded, but the action distribution stays
+            # the base policy's (consultation side-effect diagnostic).
+            final_decision = FinalDecision(
+                final_logits=step_out.base_logits, beta=final_decision.beta, alpha=final_decision.alpha,
+                normalized_advice=final_decision.normalized_advice, discouragement_shift=None,
+            )
 
         # BETA_ZERO/BETA_ONE: only meaningful when advice was actually
         # obtained -- compute_final_decision already leaves normalized_advice
@@ -1147,7 +1291,8 @@ class RolloutCollector:
         joint = compute_joint_log_probability(
             step_out.stop_logit.detach(), num_ordinary, stop_selected=False,
             final_logits=final_decision.final_logits.detach(), selected_action_index=action_index,
-            query_probability=query_probability.detach(), sampled_query=sampled_query,
+            query_probability=query_probability.detach() if query_probability is not None else None,
+            sampled_query=sampled_query,
         )
         subnet_mass = subnet_mass_before = None
         if consulted_action_indices is not None:
@@ -1166,8 +1311,13 @@ class RolloutCollector:
             "stop_log_prob": float(joint.stop_log_prob),
             "consultation_cost": consultation_cost,
             "sampled_query": sampled_query,
-            "query_probability": float(query_probability.detach()),
-            "query_log_prob": float(joint.query_log_prob),
+            "query_probability": float(query_probability.detach()) if query_probability is not None else None,
+            "query_log_prob": float(joint.query_log_prob) if joint.query_log_prob is not None else None,
+            "query_source": query_source,
+            "strategy_query_probability": strategy_probability,
+            "budget_refused": budget_refused,
+            "budget_remaining_gpu_seconds": budget_remaining,
+            "plan_maker_cache_hit": plan_maker_cache_hit,
             "consulted_subnet": consulted_subnet,
             "consulted_action_indices": consulted_action_indices,
             "global_candidate_action_count": global_candidate_action_count,

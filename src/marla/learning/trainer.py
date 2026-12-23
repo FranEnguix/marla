@@ -88,6 +88,9 @@ class TrainingResult:
     update_count_offset: int = 0
     next_episode_seed: int | None = None
     final_rng_state: torch.Tensor | None = None
+    # Explicit seed collection identity and per-stream positions (None for
+    # sequential-seed runs), saved in every checkpoint for resume.
+    seed_collection_state: dict[str, Any] | None = None
     # Compact accumulators replacing all_records for summary.json (spec
     # sections 1/9): consultation/advice statistics and action-type
     # frequencies, updated once per rollout from that rollout's
@@ -259,6 +262,7 @@ async def run_training_loop(
     config: Config | None = None,
     run_dir: Path | None = None,
     collapse_diagnostics: bool = False,
+    initial_seed_collection_state: dict[str, Any] | None = None,
 ) -> TrainingResult:
     """Repeated rollout-collect/PPO-update cycles over pre-built components.
 
@@ -351,12 +355,14 @@ async def run_training_loop(
     # per-RUN constant, not a per-row-varying value -- StepRecord.env_index
     # (spec section 41) is the correct, additive field for distinguishing
     # streams, so run_id's existing meaning is never disturbed.
+    seed_schedules = _build_seed_schedules(config, len(adapters), initial_seed_collection_state)
     collectors = [
         RolloutCollector(
             adapter=env_adapter,
             policy=policy,
             run_id=run_id,
             base_seed=env_base_seed(seed, i),
+            seed_schedule=seed_schedules[i] if seed_schedules is not None else None,
             consultation_enabled=consultation_enabled,
             consultation_cost=consultation_cost,
             consult_fn=consult_fn,
@@ -712,6 +718,7 @@ async def run_training_loop(
                     rollout_row or _empty_rollout_row(run_id, rollout_index, result.environment_steps),
                     update_metrics,
                 )
+                result.seed_collection_state = _seed_collection_state(config, collectors)
                 _update_checkpoints(run_dir, config, result, eval_summaries, collectors[0].next_episode_seed, torch.get_rng_state())
                 # Full overwrite each rollout (small file, cheap) -- same
                 # resilience contract as checkpoint_last.pt: a process killed
@@ -766,6 +773,7 @@ async def run_training_loop(
     # correctly -- see write_run_artifacts' save_checkpoint call.
     result.next_episode_seed = collectors[0].next_episode_seed  # multi-env resume is not a supported path in this phase -- only stream 0's seed is tracked
     result.final_rng_state = torch.get_rng_state()
+    result.seed_collection_state = _seed_collection_state(config, collectors)
     resource_monitor.stop()
     # Closes the currently-open "training" task (there always is one,
     # opened above and reopened after every evaluation pass) before the
@@ -815,6 +823,72 @@ def _empty_rollout_row(run_id: str, rollout: int, environment_steps_total: int) 
     }
 
 
+def _build_seed_schedules(config: Config | None, num_streams: int, state: dict[str, Any] | None):
+    """Per-environment schedules over ``config.environment.seed_collection``
+    (None without one). A resume ``state`` must belong to the same collection
+    file (sha256) and stream layout, or the run stops with an error; it keeps
+    the start index it was created with. ``{"warm_start_parent": state}``
+    (set by the local runtime for ``start_after_warm_start``) starts a fresh
+    continuation after every position its parent consumed."""
+    if config is None or config.environment.seed_collection is None:
+        if state is not None:
+            raise ValueError("checkpoint was trained from a seed collection but the config has none")
+        return None
+    from marla.scenarios.seed_collection import (
+        SeedCollectionError,
+        build_schedules,
+        load_from_config,
+        start_index_after_parent,
+    )
+
+    cfg = config.environment.seed_collection
+    collection = load_from_config(cfg)
+    streams_state = None
+    start_index = cfg.start_index
+    if state is not None and "warm_start_parent" in state:
+        if not cfg.start_after_warm_start:
+            raise SeedCollectionError("a warm-start parent state was supplied without start_after_warm_start")
+        start_index = start_index_after_parent(collection, cfg.streams, state["warm_start_parent"])
+        state = None
+    elif state is None and cfg.start_after_warm_start:
+        raise SeedCollectionError(
+            "start_after_warm_start needs the warm-start parent's seed_collection_state (set warm_start.checkpoint)"
+        )
+    elif state is not None:
+        start_index = int(state.get("start_index", cfg.start_index))
+    if state is not None:
+        if state.get("sha256") != collection.sha256 or state.get("num_streams") != num_streams:
+            raise SeedCollectionError(
+                "resume state does not match the configured seed collection "
+                f"(saved sha256 {state.get('sha256')}, {state.get('num_streams')} streams)"
+            )
+        streams_state = state["streams"]
+    return build_schedules(
+        collection, num_streams, start_index=start_index, on_exhaustion=cfg.on_exhaustion,
+        assignment=cfg.assignment, states=streams_state,
+    )
+
+
+def _seed_collection_state(config: Config | None, collectors) -> dict[str, Any] | None:
+    schedules = [c.seed_schedule for c in collectors]
+    if not schedules or schedules[0] is None:
+        return None
+    collection = schedules[0].collection
+    return {
+        "path": config.environment.seed_collection.path if config is not None else collection.path,
+        "sha256": collection.sha256,
+        "split": collection.split,
+        "num_streams": len(schedules),
+        "start_index": schedules[0].start_index,
+        "collection_streams": (
+            list(config.environment.seed_collection.streams)
+            if config is not None and config.environment.seed_collection.streams is not None else None
+        ),
+        "streams": [s.state() for s in schedules],
+        "episodes_started": sum(s.cursor + s.passes * len(s.positions) for s in schedules),
+    }
+
+
 def _update_checkpoints(
     run_dir: Path,
     config: Config,
@@ -851,6 +925,7 @@ def _update_checkpoints(
         scheduler=result.scheduler,
         scheduler_config=config.policy.ppo.optimizer.scheduler.model_dump(),
         finish_reward_semantics=config.objective.effective_finish_reward(),
+        seed_collection_state=result.seed_collection_state,
     )
 
     if not eval_summaries:

@@ -123,6 +123,7 @@ class DirectConsultant:
                     output_tokens=cached.output_tokens,
                     total_tokens=cached.total_tokens,
                     subnet_discouragement=cached.subnet_discouragement,
+                    cache_hit=True,
                 )
         self.cache_misses += 1
 

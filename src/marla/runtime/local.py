@@ -123,6 +123,7 @@ async def _build_and_run(
     initial_environment_steps = 0
     initial_update_count = 0
     initial_scheduler_state: dict | None = None
+    initial_seed_collection_state: dict | None = None
     resumed_seed = config.experiment.seed
     if resume_from is None and config.warm_start.checkpoint is not None:
         # Baseline-to-assisted warm start (marla.learning.warm_start): shared
@@ -133,8 +134,18 @@ async def _build_and_run(
 
         source = resolve_warm_start_path(config, config_dir)
         report = warm_start_policy(source, policy, expected_finish_reward=config.objective.effective_finish_reward())
+        warm_start_record = report.to_dict()
+        seed_collection = config.environment.seed_collection
+        if seed_collection is not None and seed_collection.start_after_warm_start:
+            # The continuation's training seeds start after every position the
+            # parent consumed (resolved in learning.trainer._build_seed_schedules).
+            from marla.learning.checkpoint import peek_checkpoint_metadata
+
+            parent_state = peek_checkpoint_metadata(source).seed_collection_state
+            initial_seed_collection_state = {"warm_start_parent": parent_state}
+            warm_start_record["parent_seed_collection_state"] = parent_state
         if run_dir is not None:
-            (Path(run_dir) / "warm_start.json").write_text(json.dumps(report.to_dict(), indent=2), encoding="utf-8")
+            (Path(run_dir) / "warm_start.json").write_text(json.dumps(warm_start_record, indent=2), encoding="utf-8")
         print(
             f"Warm start from {source} ({report.source_environment_steps} source environment step(s)): "
             f"{len(report.transferred)} tensor(s) / {report.transferred_parameters} parameter(s) transferred, "
@@ -150,6 +161,7 @@ async def _build_and_run(
         initial_environment_steps = metadata.environment_steps
         initial_update_count = metadata.update_count
         initial_scheduler_state = metadata.scheduler_state_dict
+        initial_seed_collection_state = metadata.seed_collection_state
         if metadata.next_episode_seed is not None:
             resumed_seed = metadata.next_episode_seed
         print(
@@ -242,6 +254,7 @@ async def _build_and_run(
         initial_environment_steps=initial_environment_steps,
         initial_update_count=initial_update_count,
         initial_scheduler_state=initial_scheduler_state,
+        initial_seed_collection_state=initial_seed_collection_state,
         required_participants=required_participants,
         gatekeeper_alias=config.gatekeeper.alias if config.gatekeeper else None,
         gatekeeper_jid=config.gatekeeper.jid if config.gatekeeper else None,

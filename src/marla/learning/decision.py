@@ -185,8 +185,12 @@ def compute_final_decision(
     plan_maker_confidence: Tensor | None,
     consulted_indices: Tensor | None = None,
     subnet_discouragement: Tensor | None = None,
+    fixed_trust: float | None = None,
 ) -> FinalDecision:
     """Base logits, or the sparse advised residual adjustment when queried and accepted.
+
+    ``fixed_trust`` (evaluation controls only): use this beta instead of the
+    trust head's output; the trust head is then never evaluated.
 
     ``consulted_indices`` (a LongTensor of positions into ``base_logits``)
     is required exactly when ``plan_maker_confidence`` is not None --
@@ -210,6 +214,8 @@ def compute_final_decision(
         # Passed only when present, so a policy without discouragement sees
         # exactly the earlier call.
         extra = {"subnet_discouragement": subnet_discouragement} if subnet_discouragement is not None else {}
+        if fixed_trust is not None:
+            extra["fixed_trust"] = fixed_trust
         advised = policy.apply_advice(
             step_output.z, step_output.base_logits, plan_maker_confidence, consulted_indices, **extra
         )

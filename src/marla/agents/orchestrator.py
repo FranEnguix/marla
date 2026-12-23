@@ -103,6 +103,7 @@ class OrchestratorLifecycleBehaviour(OneShotBehaviour):
                 initial_environment_steps=agent.initial_environment_steps,
                 initial_update_count=agent.initial_update_count,
                 initial_scheduler_state=agent.initial_scheduler_state,
+                initial_seed_collection_state=agent.initial_seed_collection_state,
                 config=agent.config,
                 run_dir=agent.run_dir,
             )
@@ -313,6 +314,7 @@ class RLOrchestratorAgent(Agent):
         initial_environment_steps: int = 0,
         initial_update_count: int = 0,
         initial_scheduler_state: dict | None = None,
+        initial_seed_collection_state: dict | None = None,
         run_dir: Path | None = None,
     ):
         super().__init__(jid, password)
@@ -337,6 +339,7 @@ class RLOrchestratorAgent(Agent):
         self.initial_environment_steps = initial_environment_steps
         self.initial_update_count = initial_update_count
         self.initial_scheduler_state = initial_scheduler_state
+        self.initial_seed_collection_state = initial_seed_collection_state
 
         self.consultation_enabled = config.consultation.mode == "learned"
         self.consultation_cost = config.consultation.cost

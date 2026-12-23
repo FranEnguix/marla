@@ -13,7 +13,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-QueryMode = Literal["learned", "never", "always"]
+from marla.evaluation.consultation_strategy import StrategySpec
+
+QueryMode = Literal["learned", "never", "always", "predefined"]
+AdviceApplication = Literal["apply", "ignore"]
 ActionSelection = Literal["policy", "plan_maker_argmax"]
 AdviceTransformation = Literal["identity", "shuffled", "reversed"]
 
@@ -73,8 +76,39 @@ class EvaluationOverrides:
     action_selection: ActionSelection = "policy"
     advice_transformation: AdviceTransformation = "identity"
     fallback_rng_seed: int = 0
+    # --- IJCAI experimental controls (all default to the behavior above) ---
+    # query_mode "predefined": consult according to this non-learned strategy
+    # (marla.evaluation.consultation_strategy) instead of the Query Gate.
+    query_strategy: StrategySpec | None = None
+    # False: the Query Gate is never evaluated (inference-only assistance of a
+    # checkpoint that has no trained gate); query_probability is recorded as
+    # None. Requires a forced or predefined query_mode.
+    gate_available: bool = True
+    # Fixed trust beta used INSTEAD of the trust head (which is then never
+    # evaluated) -- unlike beta_override, which recombines after the head ran.
+    fixed_trust: float | None = None
+    # "ignore": consult (cost, latency, budget, recorded advice) but leave the
+    # action distribution at the base policy -- a consultation side-effect
+    # diagnostic.
+    advice_application: AdviceApplication = "apply"
+    # Per-episode consultation allowance in GPU-seconds (None = unrestricted).
+    consultation_allowance_gpu_seconds: float | None = None
+    # Seed of the predefined strategy's consultation stream (common random
+    # numbers across paired conditions); None = the run's experiment.seed.
+    consultation_sampling_seed: int | None = None
 
     def __post_init__(self) -> None:
+        if (self.query_mode == "predefined") != (self.query_strategy is not None):
+            raise ValueError("query_mode 'predefined' and query_strategy must be given together")
+        if not self.gate_available and self.query_mode == "learned":
+            raise ValueError("gate_available=False needs query_mode never/always/predefined")
+        if self.fixed_trust is not None:
+            if self.beta_override is not None:
+                raise ValueError("fixed_trust and beta_override are mutually exclusive")
+            if not 0.0 <= self.fixed_trust <= 1.0:
+                raise ValueError("fixed_trust must be in [0, 1]")
+        if self.consultation_allowance_gpu_seconds is not None and self.consultation_allowance_gpu_seconds < 0:
+            raise ValueError("consultation_allowance_gpu_seconds must be >= 0")
         if self.advice_transformation != "identity":
             raise NotImplementedError(
                 f"advice_transformation={self.advice_transformation!r} is not implemented in this "
