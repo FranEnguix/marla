@@ -30,12 +30,20 @@ import math
 from dataclasses import asdict, dataclass, field
 from typing import Literal
 
-from marla.evaluation.consultation_strategy import StrategySpec
 from marla.evaluation.overrides import EvaluationOverrides
 
-IJCAI_RESEARCH_CONFIG_VERSION = "ijcai-v1"
+# v2 (2026-12-23): r_{t-1} is the environment reward in every condition
+# (policy.recurrent.previous_reward_input: environment); condition B is
+# calibrated as p_B,d = min(1, B / C_hat_d) on independent baseline validation
+# trajectories (marla.campaign.calibration); the Plan Maker is Qwen3.5-9B.
+IJCAI_RESEARCH_CONFIG_VERSION = "ijcai-v2"
 LN2 = math.log(2.0)
 CONDITION_B_TRUST = 0.5
+# Principal Plan Maker of the IJCAI campaign (2026-12-23 decision; departs from
+# the historical offline eligibility rule, which selected Qwen3.8-27B -- see
+# docs/ijcai_protocol.rst). Qwen3.8-27B is kept as a historical reference only.
+PLAN_MAKER_MODEL = "Qwen/Qwen3.5-9B"
+PLAN_MAKER_REVISION = "c202236235762e1c871ad0ccb60c8ee5ba337b9a"
 
 RESEARCH_QUESTIONS = {
     "RQ1": "How does LLM assistance during training and inference affect the performance and autonomy of "
@@ -98,6 +106,11 @@ DESIGN_DECISIONS = {
     "advice_scale": "fixed ln 2",
     "condition_B_trust": CONDITION_B_TRUST,
     "previous_consultation_indicator_in_gru": False,
+    # r_{t-1} fed to the GRU: the environment (NASimEmu + FINISH) reward, never
+    # the consultation cost; the PPO objective still subtracts the cost.
+    "previous_reward_observation": "environment reward",
+    "plan_maker_model": f"{PLAN_MAKER_MODEL}@{PLAN_MAKER_REVISION}",
+    "condition_B_probability": "p_B,d = min(1, B / C_hat_d), C_hat_d on independent baseline validation trajectories",
     "finish_reward": "+5 / -2 - 3 M/N",
     "consultation_cost": 0.10,
 }
@@ -119,6 +132,8 @@ def check_research_config(config) -> list[str]:
         problems.append("RL host-action history must be enabled")
     if p.recurrent.previous_query_input:
         problems.append("policy.recurrent.previous_query_input must be false")
+    if p.recurrent.previous_reward_input != "environment":
+        problems.append("policy.recurrent.previous_reward_input must be environment")
     if p.advice_scale.mode != "fixed" or not math.isclose(p.advice_scale.value or 0.0, LN2, rel_tol=0, abs_tol=1e-12):
         problems.append("policy.advice_scale must be fixed at ln 2")
     o = config.objective
@@ -139,6 +154,12 @@ def check_research_config(config) -> list[str]:
             problems.append("subnet discouragement must be disabled")
         if not math.isclose(c.cost, 0.10):
             problems.append("consultation cost must stay 0.10")
+        models = [a.model for a in config.agents if a.role == "plan_maker"]
+        if not models:
+            problems.append("an assisted IJCAI configuration needs a Plan Maker agent")
+        for m in models:
+            if m.name != PLAN_MAKER_MODEL or m.revision != PLAN_MAKER_REVISION:
+                problems.append(f"Plan Maker must be {PLAN_MAKER_MODEL}@{PLAN_MAKER_REVISION} (got {m.name}@{m.revision})")
     return problems
 
 
@@ -161,9 +182,12 @@ class DecisionRegistry:
     arbitrary default)."""
 
     values: dict = field(default_factory=lambda: {
-        # Condition B's primary predefined reference: Bernoulli(p) consultation.
-        "condition_b_random_probability": PENDING,
-        "condition_b_random_probability_source": PENDING,   # e.g. "D validation consultation rate"
+        # Condition B: Bernoulli(p_B,d), p_B,d = min(1, B / C_hat_d). The formula is
+        # frozen; the per-difficulty records (marla.campaign.calibration) are
+        # pending until independent baseline validation measurements exist.
+        # Never D's consultation rate, never the Stage-7 rate.
+        "condition_b_calibration_records": PENDING,
+        "condition_b_calibration_method": PENDING,          # always_consult_replay | length_times_latency
         "early_reference_first_decisions": PENDING,
         "entropy_reference_rule": PENDING,                  # direct | threshold
         "entropy_reference_threshold": PENDING,
@@ -196,26 +220,32 @@ class DecisionRegistry:
 ILLUSTRATIVE_ALLOWANCE_GPU_SECONDS = 90.0  # planning illustration only, never a frozen parameter
 
 
-def evaluation_overrides(condition: str, *, b_strategy: StrategySpec | None = None,
+def evaluation_overrides(condition: str, *, b_calibration=None, regime: str = "constrained",
                          allowance_gpu_seconds: float | None = None,
                          consultation_sampling_seed: int | None = None) -> EvaluationOverrides | None:
     """The :class:`EvaluationOverrides` of a principal condition.
 
-    ``b_strategy``: condition B's predefined strategy (required for B; no
-    default -- its parameters are pending decisions). ``allowance_gpu_seconds``
-    applies to B and D only (identical for both in the constrained regime)."""
+    ``b_calibration``: condition B's validated
+    :class:`marla.campaign.calibration.CalibrationRecord` for the difficulty
+    (required for B; there is no default probability -- a missing record raises
+    :class:`PendingDecisionError`). B's allowance is the record's ``B``;
+    ``regime="unrestricted"`` keeps its probability and removes the ceiling.
+    ``allowance_gpu_seconds`` applies to D (identical to B's in the
+    constrained regime)."""
     if condition == "baseline":
         return None
     if condition == "assisted_autonomous":
         return EvaluationOverrides(query_mode="never")
     if condition == "inference_assistance":
-        if b_strategy is None:
-            raise PendingDecisionError("condition B needs its predefined consultation strategy")
-        return EvaluationOverrides(
-            query_mode="predefined", query_strategy=b_strategy, gate_available=False,
-            fixed_trust=CONDITION_B_TRUST, consultation_allowance_gpu_seconds=allowance_gpu_seconds,
-            consultation_sampling_seed=consultation_sampling_seed,
-        )
+        from marla.campaign.calibration import condition_b_overrides
+
+        if b_calibration is None:
+            raise PendingDecisionError("condition B needs its calibration record (p_B,d = min(1, B / C_hat_d))")
+        if allowance_gpu_seconds is not None and not math.isclose(allowance_gpu_seconds,
+                                                                  b_calibration.allowance_gpu_seconds):
+            raise ValueError("condition B's allowance must be the one its probability was calibrated for")
+        return condition_b_overrides(b_calibration, regime=regime,
+                                     consultation_sampling_seed=consultation_sampling_seed)
     if condition == "assisted_full":
         if allowance_gpu_seconds is None:
             return None

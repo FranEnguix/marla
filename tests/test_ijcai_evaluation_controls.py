@@ -102,10 +102,15 @@ def test_condition_overrides():
     assert c.query_mode == "never"
     with pytest.raises(PendingDecisionError):
         evaluation_overrides("inference_assistance")
-    b = evaluation_overrides("inference_assistance", b_strategy=StrategySpec("random", probability=0.4),
-                             allowance_gpu_seconds=90.0)
+    from tests.support.ijcai_synthetic import synthetic_calibration_record
+
+    record = synthetic_calibration_record("hard", allowance=90.0, costs=(200.0, 250.0))  # C_hat = 225
+    b = evaluation_overrides("inference_assistance", b_calibration=record, allowance_gpu_seconds=90.0)
     assert (b.query_mode, b.gate_available, b.fixed_trust, b.consultation_allowance_gpu_seconds) == (
         "predefined", False, 0.5, 90.0)
+    assert b.query_strategy.probability == pytest.approx(0.4)
+    with pytest.raises(ValueError, match="calibrated for"):
+        evaluation_overrides("inference_assistance", b_calibration=record, allowance_gpu_seconds=45.0)
     d = evaluation_overrides("assisted_full", allowance_gpu_seconds=90.0)
     assert d.query_mode == "learned" and d.consultation_allowance_gpu_seconds == 90.0
 

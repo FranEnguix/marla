@@ -42,7 +42,9 @@ def test_plan_relationships_and_pairing():
     b = jobs["eval_inference_assistance_stochastic_test_hard_r0"]
     c = jobs["eval_assisted_autonomous_stochastic_test_hard_r0"]
     d = jobs["eval_assisted_full_stochastic_test_hard_r0"]
-    assert a.depends_on == b.depends_on == ["independent_hard_r0"]
+    assert a.depends_on == ["independent_hard_r0"]
+    # B also waits for its difficulty's calibration (p_B,d = min(1, B / C_hat_d)).
+    assert b.depends_on == ["independent_hard_r0", "calibrate_condition_b_hard"]
     assert c.depends_on == d.depends_on == ["assisted_hard_r0"]
     assert jobs["independent_hard_r0"].depends_on == jobs["assisted_hard_r0"].depends_on == ["pretrain_hard_r0"]
     assert a.seeds == b.seeds == c.seeds == d.seeds
@@ -90,7 +92,8 @@ def test_pending_decisions_are_refused():
     reg = DecisionRegistry()
     with pytest.raises(PendingDecisionError):
         reg.resolve("resource_allowance_gpu_seconds_per_episode")
-    assert "condition_b_random_probability" in reg.pending()
+    assert "condition_b_calibration_records" in reg.pending()
+    assert "condition_b_random_probability" not in reg.values  # B is never set from D's (or Stage 7's) rate
 
 
 def test_protocol_covers_conditions_and_comparisons():
@@ -240,6 +243,6 @@ def test_job_configs_materialize_without_launching(tmp_path):
     assert a["seed_collection"] == b["seed_collection"] == c["seed_collection"] == d["seed_collection"]
     assert len({s["sampling_seed"] for s in (a, b, c, d)}) == 1
     assert b["overrides"]["fixed_trust"] == 0.5 and b["overrides"]["gate_available"] is False
-    assert b["overrides"]["query_strategy"]["probability"] == "PENDING"
+    assert b["overrides"]["query_strategy"]["probability"].startswith("PENDING(condition_b_calibration")
     assert c["overrides"] == {"query_mode": "never"} and a["overrides"] == {} and d["overrides"] == {}
     assert all(s["status"] == "planned" for s in specs.values())

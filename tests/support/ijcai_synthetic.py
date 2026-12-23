@@ -49,3 +49,21 @@ def step(policy, recurrent_state=None):
     rstate = recurrent_state if recurrent_state is not None else policy.initial_recurrent_state()
     with torch.no_grad():
         return policy.step(graph(), legal, rstate, compat, visible, **kwargs)
+
+
+def synthetic_calibration_record(difficulty: str, allowance: float, costs=(100.0, 300.0), method="always_consult_replay",
+                                 **source_overrides):
+    """A synthetic condition B calibration record (numbers are fixtures, not measurements)."""
+    from marla.campaign.calibration import CalibrationRecord, EpisodeCost
+
+    source = {"condition": "baseline", "checkpoint_kind": "independent", "split": "validation",
+              "seed_collection": f"marla-benchmark://{difficulty}_validation.csv",
+              "checkpoint_jobs": [f"independent_{difficulty}_r0", f"independent_{difficulty}_r1"]}
+    source.update(source_overrides)
+    return CalibrationRecord(
+        difficulty=difficulty, allowance_gpu_seconds=allowance, method=method, source=source,
+        episodes=[EpisodeCost(replicate=i % 2, eval_seed=2_000_000_000 + i, eligible_decisions=10 + i,
+                              always_consult_gpu_seconds=float(c)) for i, c in enumerate(costs)],
+        plan_maker_model={"name": "Qwen/Qwen3.5-9B", "revision": "c202236235762e1c871ad0ccb60c8ee5ba337b9a"},
+        latency_sample={"requests": 0} if method == "length_times_latency" else None,
+    )

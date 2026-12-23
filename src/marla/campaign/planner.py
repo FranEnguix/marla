@@ -29,6 +29,12 @@ Seed allocation (all from the frozen benchmark lists, never generated):
 * evaluation: the first ``test_episodes`` rows of ``<family>_test.csv`` and
   the first ``validation_episodes`` rows of ``<family>_validation.csv``,
   identical for every condition of every replicate (paired);
+* condition B calibration: one ``calibrate_condition_b_<d>`` job per
+  difficulty, after every replicate's *baseline* validation run of that
+  difficulty and before any condition B job: it measures ``C_hat_d`` on
+  those independent baseline validation trajectories and writes the record
+  of :mod:`marla.campaign.calibration` (``p_B,d = min(1, B / C_hat_d)``);
+  it never reads condition D, test data or outcomes;
 * policy initialisation seed ``pretrain_seed(d, r)``; both continuations of
   a replicate share ``continuation_seed(d, r)``; evaluation sampling seed
   ``sampling_seed(d, r)`` is shared by all conditions of the replicate
@@ -48,7 +54,7 @@ from marla.campaign.protocol import (
     IJCAI_RESEARCH_CONFIG_VERSION,
 )
 
-PLANNER_VERSION = "ijcai-campaign-planner-v1"
+PLANNER_VERSION = "ijcai-campaign-planner-v2"
 EXECUTION_ENV_VAR = "MARLA_CAMPAIGN_EXECUTE"
 
 
@@ -80,7 +86,10 @@ class CampaignSpec:
     secondary: tuple[str, ...] = ()
     secondary_difficulties: tuple[str, ...] = ("medium", "hard")
     calibration_thresholds: int = 9
-    resource_levels: int = 3
+    # Allowance levels of the resource-sensitivity experiment IN ADDITION to
+    # the principal allowance (which the principal B and D jobs already cover).
+    resource_levels: int = 2
+    package: str | None = None
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -125,10 +134,40 @@ class Job:
         return asdict(self)
 
 
+# Experimental packages (secondary experiments on spec.secondary_difficulties,
+# Medium and Hard). Controls already represented by a principal condition are
+# never generated as jobs: no_consultation = C, learned_consultation = D,
+# fixed trust 0.5 on the independent checkpoint (B-Mid) = B.
+PACKAGES = {
+    "P1": (),
+    "P1+": ("random_reference", "early_reference", "fixed_trust_0.5"),
+    "P2": ("random_reference", "early_reference", "fixed_trust_0.5", "resource_sensitivity"),
+    "P3": ("random_reference", "early_reference", "fixed_trust_0.5", "resource_sensitivity", "entropy_reference",
+           "advice_ignored", "B-Low", "B-High", "unrestricted_reference"),
+}
+PACKAGE_RESEARCH_SCOPE = {
+    "P1": "RQ1 fully; RQ2 descriptive (D's learned query rate and trust); RQ3 at the selected allowance",
+    "P1+": "P1 + essential RQ2 controls on Medium and Hard (random and early consultation on the assisted "
+           "checkpoint, fixed trust 0.5 in D); RQ3 at the selected allowance only (no resource-sensitivity curve)",
+    "P2": "P1+ + two additional allowance levels for B and D on Medium and Hard (RQ3 cost sensitivity)",
+    "P3": "P2 + entropy reference, advice-ignored diagnostic, B trust sensitivity and unrestricted B/D",
+}
+
+
+def package_spec(package: str, **kwargs) -> "CampaignSpec":
+    """A :class:`CampaignSpec` for a named package (P1, P1+, P2, P3)."""
+    if package not in PACKAGES:
+        raise ValueError(f"unknown package {package!r}")
+    return CampaignSpec(secondary=PACKAGES[package], package=package, **kwargs)
+
+
 SECONDARY_EXPERIMENTS = {
     # name: (experiment id, source checkpoint, condition-like evaluation, controls, pending params, RQs)
-    "random_reference": ("EXP2-adaptive", "assisted", {"query_mode": "predefined", "strategy": "random"},
-                         ["condition_b_random_probability"], ["RQ2"]),
+    # Budget-matched random timing on the assisted checkpoint (learned trust):
+    # the same calibrated p_B,d and allowance as condition B.
+    "random_reference": ("EXP2-adaptive", "assisted",
+                         {"query_mode": "predefined", "strategy": "random", "probability": "condition_b_calibration"},
+                         ["condition_b_calibration_records"], ["RQ2"]),
     "early_reference": ("EXP2-adaptive", "assisted", {"query_mode": "predefined", "strategy": "early"},
                         ["early_reference_first_decisions"], ["RQ2"]),
     "entropy_reference": ("EXP2-adaptive", "assisted", {"query_mode": "predefined", "strategy": "entropy"},
@@ -137,11 +176,15 @@ SECONDARY_EXPERIMENTS = {
     "advice_ignored": ("diagnostic", "assisted", {"query_mode": "learned", "advice_application": "ignore"}, [],
                        ["RQ2", "RQ3"]),
     "B-Low": ("EXP4-trust-sensitivity", "independent",
-              {"query_mode": "predefined", "strategy": "random", "fixed_trust": 0.25, "gate_available": False},
-              ["condition_b_random_probability"], ["RQ2"]),
+              {"query_mode": "predefined", "strategy": "random", "probability": "condition_b_calibration",
+               "fixed_trust": 0.25, "gate_available": False},
+              ["condition_b_calibration_records"], ["RQ2"]),
     "B-High": ("EXP4-trust-sensitivity", "independent",
-               {"query_mode": "predefined", "strategy": "random", "fixed_trust": 0.75, "gate_available": False},
-               ["condition_b_random_probability"], ["RQ2"]),
+               {"query_mode": "predefined", "strategy": "random", "probability": "condition_b_calibration",
+                "fixed_trust": 0.75, "gate_available": False},
+               ["condition_b_calibration_records"], ["RQ2"]),
+    "unrestricted_reference": ("EXP3-resources", "both", {"allowance": "unrestricted"},
+                               ["condition_b_calibration_records"], ["RQ3"]),
     "resource_sensitivity": ("EXP3-resources", "both", {"allowance": "level"},
                              ["resource_sensitivity_levels_gpu_seconds"], ["RQ3"]),
 }
@@ -177,7 +220,55 @@ def build_plan(spec: CampaignSpec, available_train_streams: int = 5) -> list[Job
                 jobs.append(j)
                 cont[kind] = j
             jobs.extend(_evaluation_jobs(spec, d, r, cont, blockers))
-    return jobs
+        jobs.append(_condition_b_calibration_job(spec, d, jobs))
+    _wire_condition_b_calibration(jobs)
+    return _topological(jobs)
+
+
+def calibration_job_id(difficulty: str) -> str:
+    return f"calibrate_condition_b_{difficulty}"
+
+
+def _condition_b_calibration_job(spec: CampaignSpec, d: str, jobs: list[Job]) -> Job:
+    sources = [j for j in jobs if j.kind == "evaluation" and j.difficulty == d and j.condition == "baseline"
+               and j.split == "validation" and j.mode == "stochastic" and j.experiment == "validation"]
+    return Job(calibration_job_id(d), "calibration", d, -1, depends_on=[j.job_id for j in sources],
+               experiment="condition-b-calibration", split="validation", llm=True,
+               inputs={"trajectories": [j.outputs[1] for j in sources],
+                       "checkpoints": [j.inputs["checkpoint"] for j in sources],
+                       "seed_collection": f"marla-benchmark://{d}_validation.csv",
+                       "formula": "p_B,d = min(1, B / C_hat_d)",
+                       "method": "pending (condition_b_calibration_method)"},
+               outputs=[f"calibration/{d}/condition_b_calibration.json"], research_questions=["RQ1", "RQ2", "RQ3"],
+               pending_parameters=["condition_b_calibration_method", "resource_allowance_gpu_seconds_per_episode"])
+
+
+def _wire_condition_b_calibration(jobs: list[Job]) -> None:
+    """Every job that consults with B's calibrated probability depends on its difficulty's calibration job."""
+    for j in jobs:
+        uses = j.condition == "inference_assistance" or j.controls.get("probability") == "condition_b_calibration"
+        if j.kind == "evaluation" and uses:
+            cal = calibration_job_id(j.difficulty)
+            if cal not in j.depends_on:
+                j.depends_on.append(cal)
+
+
+def _topological(jobs: list[Job]) -> list[Job]:
+    """Stable topological order (Kahn; ties keep the construction order)."""
+    order = {j.job_id: i for i, j in enumerate(jobs)}
+    by_id = {j.job_id: j for j in jobs}
+    remaining = {j.job_id: {d for d in j.depends_on if d in by_id} for j in jobs}
+    out: list[Job] = []
+    done: set[str] = set()
+    while remaining:
+        ready = sorted((k for k, deps in remaining.items() if deps <= done), key=order.__getitem__)
+        if not ready:
+            raise ValueError(f"dependency cycle among {sorted(remaining)[:5]}")
+        for k in ready:
+            out.append(by_id[k])
+            done.add(k)
+            del remaining[k]
+    return out
 
 
 def _source(cont: dict, condition: str):
@@ -203,13 +294,14 @@ def _evaluation_jobs(spec: CampaignSpec, d: str, r: int, cont: dict, blockers: l
     tag = f"{d}_r{r}"
     for condition, c in CONDITIONS.items():
         src = _source(cont, condition)
-        pending = ["condition_b_random_probability"] if condition == "inference_assistance" else []
+        pending = ["condition_b_calibration_records"] if condition == "inference_assistance" else []
         # Principal: stochastic on the test split.
         out.append(_eval_job(spec, d, r, src, f"eval_{condition}_stochastic_test_{tag}", condition, "stochastic",
                              "test", spec.test_episodes, c.llm_at_evaluation, "principal", {}, pending,
                              list(c.research_questions), blockers))
-        # Validation: stochastic validation run (D's measured consultation rate is the
-        # budget-matching reference for B; every condition gets one for symmetry).
+        # Validation: stochastic validation run of every condition (symmetry; the
+        # baseline's validation trajectories are the ONLY input of condition B's
+        # calibration -- D's validation run is never used for it).
         out.append(_eval_job(spec, d, r, src, f"eval_{condition}_stochastic_validation_{tag}", condition,
                              "stochastic", "validation", spec.validation_episodes, c.llm_at_evaluation,
                              "validation", {}, pending, list(c.research_questions), blockers))
@@ -230,12 +322,22 @@ def _evaluation_jobs(spec: CampaignSpec, d: str, r: int, cont: dict, blockers: l
         for name in spec.secondary:
             exp, src_kind, controls, pending, rqs = SECONDARY_EXPERIMENTS[name]
             if name == "resource_sensitivity":
-                for level in range(spec.resource_levels):
+                # Additional levels only: the principal allowance is the principal B and D jobs.
+                for level in range(1, spec.resource_levels + 1):
                     for condition in ("inference_assistance", "assisted_full"):
                         out.append(_eval_job(spec, d, r, _source(cont, condition),
                                              f"exp3_{condition}_level{level}_{tag}", condition, "stochastic", "test",
-                                             spec.test_episodes, True, exp, {"allowance_level": level}, pending,
+                                             spec.test_episodes, True, exp, {"allowance_level": level},
+                                             pending + (["condition_b_calibration_records"]
+                                                        if condition == "inference_assistance" else []),
                                              rqs, blockers))
+                continue
+            if name == "unrestricted_reference":
+                for condition in ("inference_assistance", "assisted_full"):
+                    out.append(_eval_job(spec, d, r, _source(cont, condition),
+                                         f"exp3_{condition}_unrestricted_{tag}", condition, "stochastic", "test",
+                                         spec.test_episodes, True, exp, {"allowance": "unrestricted"},
+                                         pending if condition == "inference_assistance" else [], rqs, blockers))
                 continue
             src = cont[src_kind]
             condition = "assisted_full" if src_kind == "assisted" else "inference_assistance"
@@ -252,6 +354,9 @@ def plan_summary(jobs: list[Job]) -> dict:
     return {
         "jobs": len(jobs),
         "by_kind": dict(kinds),
+        "by_experiment": dict(Counter(j.experiment for j in jobs)),
+        "evaluation_episodes": sum(j.episodes or 0 for j in jobs if j.kind == "evaluation"),
+        "llm_evaluation_episodes": sum(j.episodes or 0 for j in jobs if j.kind == "evaluation" and j.llm),
         "principal_evaluations_by_mode": dict(principal),
         "llm_jobs": sum(j.llm for j in jobs),
         "blocked_jobs": sum(bool(j.blockers) for j in jobs),
@@ -303,6 +408,26 @@ def validate_plan(jobs: list[Job]) -> list[str]:
             problems.append(f"{key}: conditions do not share evaluation seeds")
         if {m.condition for m in members} != set(CONDITIONS):
             problems.append(f"{key}: not every principal condition is present")
+    seen: dict = {}
+    for j in jobs:
+        if j.kind != "evaluation":
+            continue
+        key = (j.depends_on[0], j.condition, j.mode, j.split, j.episodes, json.dumps(j.controls, sort_keys=True))
+        if key in seen:
+            problems.append(f"{j.job_id} duplicates {seen[key]} (same checkpoint, condition, mode, split and controls)")
+        seen[key] = j.job_id
+    for j in jobs:
+        if j.kind == "evaluation" and (j.condition == "inference_assistance"
+                                       or j.controls.get("probability") == "condition_b_calibration"):
+            cal = by_id.get(calibration_job_id(j.difficulty))
+            if cal is None or cal.job_id not in j.depends_on:
+                problems.append(f"{j.job_id} does not depend on its condition B calibration job")
+    for j in jobs:
+        if j.kind == "calibration":
+            for dep in j.depends_on:
+                src = by_id[dep]
+                if not (src.condition == "baseline" and src.split == "validation"):
+                    problems.append(f"{j.job_id} reads {dep}, which is not a baseline validation run")
     parents = {}
     for j in jobs:
         if j.kind == "pretrain":
