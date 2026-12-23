@@ -83,6 +83,12 @@ _EPISODES_FIELDS = [
     # (NASimEmu's own per-action rewards) + finish_reward (MARLA's synthetic
     # FINISH reward); training_return additionally subtracts consultation costs.
     "finish_reward", "native_return", "target_completion_fraction",
+    # Scenario provenance (realization seed after regeneration, explicit seed
+    # collection row) and consultation resource bookkeeping.
+    "realization_seed", "regeneration_attempt", "seed_collection_index", "seed_collection_split",
+    "scenario_fingerprint", "plan_maker_cache_hits",
+    "budget_allowance_gpu_seconds", "budget_consumed_gpu_seconds", "budget_remaining_gpu_seconds",
+    "budget_exhausted", "budget_exhausted_at_step", "budget_refused_consultations", "budget_overshoot_gpu_seconds",
 ]
 
 _DECISIONS_FIELDS = [
@@ -194,6 +200,24 @@ _DECISIONS_FIELDS = [
     # failure category (none | connection_error | permission_error |
     # stochastic | unspecified).
     "selected_action_succeeded", "selected_action_productive", "selected_action_failure_category",
+    # IJCAI research measurements (marla.metrics.advice_influence), over the
+    # CONDITIONAL ordinary-action distributions given CONTINUE -- unlike
+    # base_policy_entropy/final_policy_entropy above, which are hierarchical
+    # (FINISH included). None on FINISH decisions. Adoption is tie-aware:
+    # adopted_top_set is True when the executed action is ANY action sharing
+    # the highest Plan Maker score; plan_maker_top_action_id /
+    # selected_action_plan_maker_rank above keep the historical first-index
+    # convention for compatibility only.
+    "ordinary_action_count", "conditional_base_entropy", "conditional_base_normalized_entropy",
+    "conditional_final_entropy", "conditional_final_normalized_entropy", "conditional_entropy_change",
+    "advice_total_variation", "advice_kl_final_base", "conditional_top_action_changed",
+    "plan_maker_distinct_scores", "plan_maker_top_tie_count",
+    "top_set_base_probability", "top_set_final_probability", "top_set_probability_change",
+    "adopted_top_set", "adopted_first_index_top",
+    "effective_advice_weight",
+    # Experimental-control bookkeeping (None outside such evaluations).
+    "query_source", "strategy_query_probability", "budget_refused", "budget_remaining_gpu_seconds",
+    "plan_maker_cache_hit",
 ]
 
 _PROBE_DIAGNOSTIC_FIELDS = [
@@ -694,7 +718,63 @@ def _decision_row(record: StepRecord, advantage: float, return_target: float) ->
         "has_visible_sensitive_target_before_action": record.has_visible_sensitive_target_before_action,
         "all_visible_sensitive_targets_rooted_before_action": record.all_visible_sensitive_targets_rooted_before_action,
         **_action_context_fields(record),
+        **_advice_influence_fields(record),
     }
+
+
+_ADVICE_INFLUENCE_EMPTY = {
+    "ordinary_action_count": None, "conditional_base_entropy": None, "conditional_base_normalized_entropy": None,
+    "conditional_final_entropy": None, "conditional_final_normalized_entropy": None,
+    "conditional_entropy_change": None, "advice_total_variation": None, "advice_kl_final_base": None,
+    "conditional_top_action_changed": None, "plan_maker_distinct_scores": None, "plan_maker_top_tie_count": None,
+    "top_set_base_probability": None, "top_set_final_probability": None, "top_set_probability_change": None,
+    "adopted_top_set": None, "adopted_first_index_top": None,
+}
+
+
+def _advice_influence_fields(record: StepRecord) -> dict[str, Any]:
+    from marla.metrics.advice_influence import advice_influence
+
+    fields = dict(_ADVICE_INFLUENCE_EMPTY)
+    fields.update({
+        "effective_advice_weight": (
+            record.beta * record.alpha if record.beta is not None and record.alpha is not None else None
+        ),
+        "query_source": record.query_source,
+        "strategy_query_probability": record.strategy_query_probability,
+        "budget_refused": record.budget_refused,
+        "budget_remaining_gpu_seconds": record.budget_remaining_gpu_seconds,
+        "plan_maker_cache_hit": record.plan_maker_cache_hit,
+    })
+    if record.stop_selected or record.base_logits.numel() == 0:
+        return fields
+    advised = record.plan_maker_scores_in_action_order is not None and record.consulted_action_indices is not None
+    influence = advice_influence(
+        record.base_logits.detach().cpu().double().numpy(),
+        record.final_logits.detach().cpu().double().numpy(),
+        consulted_indices=list(record.consulted_action_indices) if advised else None,
+        local_scores=list(record.plan_maker_scores_in_action_order) if advised else None,
+        selected_index=record.selected_action_index,
+    )
+    fields.update({
+        "ordinary_action_count": influence.ordinary_action_count,
+        "conditional_base_entropy": influence.base_entropy,
+        "conditional_base_normalized_entropy": influence.base_normalized_entropy,
+        "conditional_final_entropy": influence.final_entropy,
+        "conditional_final_normalized_entropy": influence.final_normalized_entropy,
+        "conditional_entropy_change": influence.entropy_change,
+        "advice_total_variation": influence.total_variation,
+        "advice_kl_final_base": influence.kl_final_base,
+        "conditional_top_action_changed": influence.top_action_changed,
+        "plan_maker_distinct_scores": influence.distinct_scores,
+        "plan_maker_top_tie_count": influence.top_tie_count,
+        "top_set_base_probability": influence.top_set_base_mass,
+        "top_set_final_probability": influence.top_set_final_mass,
+        "top_set_probability_change": influence.top_set_mass_change,
+        "adopted_top_set": influence.adopted_top_set,
+        "adopted_first_index_top": influence.adopted_first_index_top,
+    })
+    return fields
 
 
 def _action_context_fields(record: StepRecord) -> dict[str, Any]:
@@ -810,6 +890,17 @@ def _episode_row(config: Config, summary: EpisodeSummary) -> dict[str, Any]:
         "finish_reward": summary.finish_reward,
         "native_return": summary.nasimemu_return - summary.finish_reward,
         "target_completion_fraction": _target_completion_fraction(summary),
+        "realization_seed": summary.realization_seed,
+        "regeneration_attempt": summary.regeneration_attempt,
+        "seed_collection_index": summary.seed_collection_index,
+        "seed_collection_split": summary.seed_collection_split,
+        "scenario_fingerprint": summary.scenario_fingerprint,
+        "plan_maker_cache_hits": summary.plan_maker_cache_hits,
+        **(summary.budget or {
+            "budget_allowance_gpu_seconds": None, "budget_consumed_gpu_seconds": None,
+            "budget_remaining_gpu_seconds": None, "budget_exhausted": None, "budget_exhausted_at_step": None,
+            "budget_refused_consultations": None, "budget_overshoot_gpu_seconds": None,
+        }),
     }
 
 
@@ -1508,6 +1599,7 @@ def _save_final_checkpoints(run_dir: Path, config: Config, result: TrainingResul
             scheduler=result.scheduler,
             scheduler_config=config.policy.ppo.optimizer.scheduler.model_dump(),
             finish_reward_semantics=config.objective.effective_finish_reward(),
+            seed_collection_state=result.seed_collection_state,
         )
 
 
