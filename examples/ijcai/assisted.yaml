@@ -141,13 +141,16 @@ agents:
   role: plan_maker
   model:
     backend: local
-    name: Qwen/Qwen3.8-27B
-    weights: Qwen/Qwen3.8-27B-FP8
-    revision: null
+    # IJCAI Plan Maker (2026-12-23 decision): Qwen3.5-9B, BF16 weights pinned to
+    # the revision of the historical model benchmark. Qwen3.8-27B (selected by
+    # the historical offline eligibility rule) is a historical reference only.
+    name: Qwen/Qwen3.5-9B
+    weights: null
+    revision: c202236235762e1c871ad0ccb60c8ee5ba337b9a
     mode: instruct
     dtype: auto
     device_map: device
-    quantization: fp8_dequantize
+    quantization: none
     generation:
       do_sample: false
     max_new_tokens: 256
