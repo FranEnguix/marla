@@ -1,0 +1,162 @@
+# MARLA -- IJCAI research configuration v1, ASSISTED template.
+#
+# Generated from examples/recommended_assisted.yaml plus the frozen IJCAI design
+# decisions (marla.campaign.protocol, IJCAI_RESEARCH_CONFIG_VERSION):
+#   - advice scale FIXED at ln 2 (policy.advice_scale) -- identical in training
+#     and evaluation, excluded from optimization;
+#   - no previous-consultation indicator in the GRU input
+#     (policy.recurrent.previous_query_input: false), in all four conditions;
+#   - Plan Maker chronological history OFF, subnet scan status ON, subnet
+#     discouragement OFF, privileged stop supervision OFF; completion
+#     predictor, exploration-aware stop features and RL host-action history ON;
+#   - FINISH reward unchanged (+5 / -2 - 3 M/N), consultation cost unchanged (0.10);
+#   - episode seeds from the frozen benchmark seed collection
+#     (environment.seed_collection), never sequential seeds; periodic
+#     in-training evaluation OFF (metrics.eval_episodes: 0).
+# Scenario, horizon, seed collection, step budget, seed and run identity are
+# placeholders: the campaign generator (marla.campaign.job_configs) writes one
+# concrete copy per job. Nothing here starts a run by itself.
+
+schema_version: '1.0'
+experiment:
+  name: ijcai_assisted
+  run_id: ijcai-assisted-placeholder
+  phase: training
+  seed: 0
+  labels:
+    protocol: marla-ijcai
+    protocol_version: '1'
+execution:
+  mode: local
+  embedded_xmpp_server: false
+device: auto
+xmpp:
+  server: localhost
+environment:
+  mode: simulation
+  scenario: marla-benchmark://medium.v2.yaml
+  max_episode_steps: 80
+  seed_collection:
+    path: marla-benchmark://medium_train.csv
+    split: train
+    streams:
+    - 0
+    start_index: 0
+    assignment: interleaved
+    on_exhaustion: error
+objective:
+  type: capture_target
+  description: Obtain the configured target access
+  successful_finish_reward: 5.0
+  premature_finish_base_reward: -2.0
+  premature_finish_missing_fraction_coefficient: -3.0
+policy:
+  algorithm: recurrent_ppo
+  graph_encoder:
+    type: graphsage
+    hidden_size: 128
+    layers: 2
+  action_encoder:
+    hidden_size: 128
+    action_type_embedding_size: 32
+  recurrent:
+    hidden_size: 128
+    sequence_length: 64
+    previous_query_input: false
+  ppo:
+    total_environment_steps: 32768
+    steps_per_env: 256
+    epochs: 4
+    minibatch_sequences: 8
+    gamma: 0.99
+    gae_lambda: 0.95
+    clip_epsilon: 0.2
+    value_coefficient: 0.5
+    query_entropy_coefficient: 0.01
+    action_entropy_coefficient: 0.01
+    stop_entropy_coefficient: null
+    max_grad_norm: 0.5
+    optimizer:
+      type: adam
+      learning_rate: 0.0003
+      eps: 1.0e-05
+      scheduler:
+        type: linear
+        end_factor: 0.0
+    num_envs: 4
+  completion_predictor:
+    enabled: true
+    loss_coefficient: 0.1
+    positive_class_weight: balanced
+    max_positive_class_weight: 10.0
+  stop_head:
+    initial_stop_probability: 0.05
+    supervision:
+      enabled: false
+      loss_coefficient: 0.1
+    exploration_features:
+      enabled: true
+  action_evidence:
+    enabled: false
+  action_history:
+    enabled: true
+  information_gain:
+    enabled: false
+    loss_coefficient: 0.1
+  query_gate:
+    context_features: false
+  advice_scale:
+    mode: fixed
+    value: 0.6931471805599453
+consultation:
+  mode: learned
+  cost: 0.1
+  max_schema_revisions: 3
+  subnet_scan_status:
+    enabled: true
+  action_history:
+    enabled: false
+    max_actions: 12
+    other_subnets: summary
+  subnet_discouragement:
+    enabled: false
+    strength: 2.0
+rl_orchestrator:
+  alias: rl_orchestrator
+  jid: rl-orchestrator@localhost
+  password_env: MARLA_RL_ORCHESTRATOR_PASSWORD
+gatekeeper:
+  alias: gatekeeper
+  jid: gatekeeper@localhost
+  password_env: MARLA_GATEKEEPER_PASSWORD
+agents:
+- alias: plan_maker_1
+  jid: plan-maker@localhost
+  password_env: MARLA_PLAN_MAKER_1_PASSWORD
+  role: plan_maker
+  model:
+    backend: local
+    name: Qwen/Qwen3.8-27B
+    weights: Qwen/Qwen3.8-27B-FP8
+    revision: null
+    mode: instruct
+    dtype: auto
+    device_map: device
+    quantization: fp8_dequantize
+    generation:
+      do_sample: false
+    max_new_tokens: 256
+    static_kv_cache:
+      enabled: true
+      max_cache_len: 8192
+  prompt_version: nasimemu-plan-maker-v1
+  knowledge:
+    path: package://marla/knowledge/nasimemu_rules.yaml
+    version: nasimemu-rules-v1
+metrics:
+  output_directory: runs
+  record_decisions: true
+  eval_episodes: 0
+  eval_every_rollouts: 1
+reproducibility:
+  deterministic_torch: true

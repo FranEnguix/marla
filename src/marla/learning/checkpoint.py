@@ -68,6 +68,91 @@ class ConsultationScopeMismatchError(Exception):
     """
 
 
+class AdviceScaleMismatchError(PolicyRepresentationMismatchError):
+    """The checkpoint's advice scale (learned ``alpha_bar`` or fixed value) differs
+    from the one the policy being loaded into is configured with."""
+
+
+class RecurrentInputMismatchError(PolicyRepresentationMismatchError):
+    """The checkpoint was trained with a different GRU input semantics
+    (``policy.recurrent.previous_query_input``) than the policy being loaded into."""
+
+
+# Version of the architecture-identity metadata recorded below (advice-scale
+# and recurrent-input semantics). Checkpoints without it predate both fields.
+ARCHITECTURE_METADATA_VERSION = 1
+
+CONSULTATION_MODULE_PREFIXES = ("query_gate.", "trust_head.", "advice_scale.")
+
+
+def checkpoint_has_consultation_parameters(state_dict: dict) -> bool:
+    """True when the state dict holds Query Gate / trust head / advice-scale entries (an assisted policy)."""
+    return any(name.startswith(CONSULTATION_MODULE_PREFIXES) for name in state_dict)
+
+
+def saved_advice_scale_semantics(data: dict) -> dict | None:
+    """The advice-scale semantics a checkpoint was saved with: the recorded
+    value when present, otherwise inferred from the state dict -- a historical
+    checkpoint holding ``advice_scale.alpha_bar`` used a LEARNED scale (and its
+    learned value is reported). ``None`` for a checkpoint without consultation modules."""
+    recorded = data.get("advice_scale_semantics")
+    state = data["policy_state_dict"]
+    if "advice_scale.alpha_bar" in state:
+        inferred = {"mode": "learned",
+                    "learned_value": float(torch.nn.functional.softplus(state["advice_scale.alpha_bar"].float()))}
+    elif "advice_scale.fixed_alpha" in state:
+        inferred = {"mode": "fixed", "value": float(state["advice_scale.fixed_alpha"])}
+    else:
+        inferred = None
+    if recorded is not None and inferred is not None and recorded.get("mode") != inferred["mode"]:
+        raise AdviceScaleMismatchError(f"checkpoint records advice scale {recorded!r} but holds {inferred!r}")
+    return inferred
+
+
+def saved_recurrent_input_semantics(data: dict) -> dict:
+    """``{"previous_query_input": bool}``; checkpoints saved before the field existed used the historical True."""
+    return dict(data.get("recurrent_input_semantics") or {"previous_query_input": True})
+
+
+def recurrent_inputs_compatible(saved: dict, saved_has_consultation: bool, target_previous_query_input: bool) -> bool:
+    """Whether a checkpoint's GRU input semantics match a target policy's.
+
+    Equal settings always match. A checkpoint WITHOUT consultation modules
+    (an independently trained policy) never consulted, so its q_{t-1} slot
+    was 0 at every training step whatever the setting -- it is equivalent to
+    ``previous_query_input: false`` and matches either target setting."""
+    if bool(saved.get("previous_query_input", True)) == bool(target_previous_query_input):
+        return True
+    return not saved_has_consultation
+
+
+def check_architecture_semantics(data: dict, policy: RecurrentPolicy, path: str | Path) -> None:
+    """Advice-scale and recurrent-input checks shared by load and warm start (raise on mismatch)."""
+    state = data["policy_state_dict"]
+    has_consultation = checkpoint_has_consultation_parameters(state)
+    if not recurrent_inputs_compatible(saved_recurrent_input_semantics(data), has_consultation,
+                                       policy.previous_query_input_enabled):
+        raise RecurrentInputMismatchError(
+            f"Checkpoint {path} was trained with previous_query_input="
+            f"{saved_recurrent_input_semantics(data).get('previous_query_input')!r} and consulted the Plan Maker, "
+            f"but the policy is configured with policy.recurrent.previous_query_input="
+            f"{policy.previous_query_input_enabled!r}. The GRU would receive an input distribution it was not "
+            "trained on; configure the policy with the checkpoint's setting."
+        )
+    if policy.consultation_enabled and has_consultation:
+        saved = saved_advice_scale_semantics(data)
+        target = policy.advice_scale_semantics()
+        assert saved is not None and target is not None
+        same_mode = saved["mode"] == target["mode"]
+        same_value = saved["mode"] != "fixed" or abs(saved["value"] - target["value"]) <= 1e-9
+        if not (same_mode and same_value):
+            raise AdviceScaleMismatchError(
+                f"Checkpoint {path} has advice scale {saved!r}, the policy is configured with {target!r} "
+                "(policy.advice_scale). A learned-scale checkpoint cannot be loaded as a fixed-scale one or "
+                "vice versa; configure the policy with the checkpoint's advice scale."
+            )
+
+
 class CheckpointResumeError(Exception):
     """Raised when a caller asks to *resume* training
     (``restore_rng_state=True``) from a checkpoint that lacks a field the
@@ -213,6 +298,14 @@ class CheckpointMetadata:
     # (RecurrentPolicy.architecture_features(), e.g. information_gain);
     # checked on every load, a missing entry counts as disabled.
     architecture_features: dict | None = None
+    # Advice-scale semantics ({"mode": "learned", "learned_value": ...} or
+    # {"mode": "fixed", "value": ...}; inferred from the state dict for
+    # historical checkpoints; None without consultation modules) and GRU
+    # input semantics ({"previous_query_input": bool}).
+    advice_scale_semantics: dict | None = None
+    recurrent_input_semantics: dict | None = None
+    architecture_metadata_version: int | None = None
+    seed_collection_state: dict[str, Any] | None = None
 
 
 def save_checkpoint(
@@ -230,8 +323,14 @@ def save_checkpoint(
     scheduler: torch.optim.lr_scheduler.LRScheduler | None = None,
     scheduler_config: dict[str, Any] | None = None,
     finish_reward_semantics: dict[str, Any] | None = None,
+    seed_collection_state: dict[str, Any] | None = None,
 ) -> None:
-    """``scheduler``/``scheduler_config`` are optional only for callers
+    """``seed_collection_state``: the explicit seed collection's identity and
+    each environment stream's position (see
+    :mod:`marla.scenarios.seed_collection`), so a resumed run continues the
+    same seed sequence; None for sequential-seed runs.
+
+    ``scheduler``/``scheduler_config`` are optional only for callers
     that genuinely have no scheduler (rare -- direct unit tests of the
     checkpoint format itself). Every production call site
     (``learning/trainer.py``, ``metrics/writer.py``) always passes the
@@ -271,6 +370,10 @@ def save_checkpoint(
             "action_evidence_enabled": policy.action_evidence_enabled,
             "action_history_enabled": policy.action_history_enabled,
             "architecture_features": policy.architecture_features(),
+            "architecture_metadata_version": ARCHITECTURE_METADATA_VERSION,
+            "advice_scale_semantics": policy.advice_scale_semantics(),
+            "recurrent_input_semantics": policy.recurrent_input_semantics(),
+            "seed_collection_state": seed_collection_state,
         },
         path,
     )
@@ -303,6 +406,10 @@ def peek_checkpoint_metadata(path: str | Path) -> CheckpointMetadata:
         action_evidence_enabled=data.get("action_evidence_enabled"),
         action_history_enabled=data.get("action_history_enabled"),
         architecture_features=data.get("architecture_features"),
+        advice_scale_semantics=saved_advice_scale_semantics(data),
+        recurrent_input_semantics=saved_recurrent_input_semantics(data),
+        architecture_metadata_version=data.get("architecture_metadata_version"),
+        seed_collection_state=data.get("seed_collection_state"),
     )
 
 
@@ -440,6 +547,8 @@ def load_checkpoint(
             "saved by the current MARLA version."
         )
 
+    check_architecture_semantics(data, policy, path)
+
     policy.load_state_dict(data["policy_state_dict"])
     if optimizer is not None and data.get("optimizer_state_dict") is not None:
         optimizer.load_state_dict(data["optimizer_state_dict"])
@@ -472,4 +581,8 @@ def load_checkpoint(
         action_evidence_enabled=saved_evidence,
         action_history_enabled=saved_history,
         architecture_features=saved_features,
+        advice_scale_semantics=saved_advice_scale_semantics(data),
+        recurrent_input_semantics=saved_recurrent_input_semantics(data),
+        architecture_metadata_version=data.get("architecture_metadata_version"),
+        seed_collection_state=data.get("seed_collection_state"),
     )

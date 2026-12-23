@@ -145,7 +145,9 @@ def config_hash(config: Config) -> str:
     ``consultation.subnet_scan_status`` and ``policy.information_gain`` and ``policy.query_gate`` (and
     ``policy.stop_head.supervision`` and ``policy.stop_head.exploration_features``
     and an unset ``policy.ppo.stop_entropy_coefficient``, and ``warm_start`` without a
-    checkpoint, and a Plan Maker model's ``static_kv_cache``) are likewise dropped while disabled
+    checkpoint, and a Plan Maker model's ``static_kv_cache``, and a learned ``policy.advice_scale``, a true
+    ``policy.recurrent.previous_query_input``, empty ``experiment.labels`` and an unset
+    ``environment.seed_collection``) are likewise dropped while disabled
     (their default), so configs written before these blocks existed keep
     their hash.
     """
@@ -165,6 +167,14 @@ def config_hash(config: Config) -> str:
         del dumped["policy"]["stop_head"]["exploration_features"]
     if dumped["policy"].get("query_gate") == {"context_features": False}:
         del dumped["policy"]["query_gate"]
+    if dumped["policy"].get("advice_scale") == {"mode": "learned", "value": None}:
+        del dumped["policy"]["advice_scale"]
+    if dumped["policy"]["recurrent"].get("previous_query_input") is True:
+        del dumped["policy"]["recurrent"]["previous_query_input"]
+    if dumped["experiment"].get("labels") == {}:
+        del dumped["experiment"]["labels"]
+    if dumped["environment"].get("seed_collection", 0) is None:
+        del dumped["environment"]["seed_collection"]
     for block in ("action_history", "subnet_discouragement", "subnet_scan_status"):
         if dumped["consultation"].get(block, {}).get("enabled") is False:
             del dumped["consultation"][block]

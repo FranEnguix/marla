@@ -40,6 +40,20 @@ def validate_scenario_reference(config: Config, config_dir: Path) -> list[str]:
                 f"(resolved to '{resolved}')"
             )
 
+    collection = config.environment.seed_collection
+    if collection is not None:
+        from marla.scenarios.seed_collection import SeedCollectionError, load_from_config
+
+        try:
+            load_from_config(collection, config_dir)
+        except (SeedCollectionError, ScenarioReferenceError) as exc:
+            problems.append(f"environment.seed_collection is invalid: {exc}")
+        if collection.start_after_warm_start:
+            if config.warm_start.checkpoint is None:
+                problems.append("environment.seed_collection.start_after_warm_start requires warm_start.checkpoint")
+            if collection.start_index != 0:
+                problems.append("environment.seed_collection.start_after_warm_start requires start_index: 0")
+
     return problems
 
 

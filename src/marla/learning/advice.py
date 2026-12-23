@@ -113,13 +113,43 @@ class TrustHead(nn.Module):
 
 
 class AdviceScale(nn.Module):
-    """alpha = softplus(alpha_bar); a single learned global scalar (not per-step)."""
+    """The global advice scale alpha (a single scalar, not per-step).
 
-    def __init__(self):
+    ``learned`` (``fixed_value=None``, the historical default):
+    ``alpha = softplus(alpha_bar)`` with a trainable ``alpha_bar``
+    initialized to 0, i.e. alpha = ln 2 at initialization.
+
+    ``fixed`` (``fixed_value=v``): alpha is the constant ``v``, held in a
+    non-trainable buffer ``fixed_alpha`` -- never a parameter, so no
+    optimizer can update it and its value does not depend on any
+    initialization seed. The state-dict key differs from the learned
+    ``alpha_bar`` on purpose: a checkpoint trained with a learned scale can
+    always be told apart from one with a fixed scale, and one can never be
+    loaded silently as the other (see :mod:`marla.learning.checkpoint`).
+    """
+
+    def __init__(self, fixed_value: float | None = None):
         super().__init__()
-        self.alpha_bar = nn.Parameter(torch.zeros(()))
+        if fixed_value is None:
+            self.alpha_bar = nn.Parameter(torch.zeros(()))
+        else:
+            if not fixed_value > 0:
+                raise ValueError(f"a fixed advice scale must be > 0, got {fixed_value!r}")
+            self.register_buffer("fixed_alpha", torch.tensor(float(fixed_value)))
+
+    @property
+    def is_fixed(self) -> bool:
+        return "fixed_alpha" in self._buffers
+
+    def semantics(self) -> dict:
+        """``{"mode": "learned"}`` or ``{"mode": "fixed", "value": v}`` (recorded in checkpoints)."""
+        if self.is_fixed:
+            return {"mode": "fixed", "value": float(self.fixed_alpha)}
+        return {"mode": "learned"}
 
     def forward(self) -> Tensor:
+        if self.is_fixed:
+            return self.fixed_alpha
         return torch.nn.functional.softplus(self.alpha_bar)
 
 

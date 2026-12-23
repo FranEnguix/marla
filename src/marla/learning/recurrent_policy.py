@@ -138,6 +138,11 @@ class RecurrentPolicy(nn.Module):
         # Ordinary-action context ablation (A: neither, B: evidence, C:
         # history, D: both) -- see select_action_context.
         self.action_evidence_enabled = policy_config.action_evidence.enabled
+        # Whether the GRU input x_t carries the previous decision's query
+        # indicator q_{t-1}. False keeps the input width (and so weight
+        # compatibility) but feeds a constant 0 in that slot at collection
+        # and in every PPO replay -- see recurrent_query_input().
+        self.previous_query_input_enabled = rc_cfg.previous_query_input
         self.action_history_enabled = policy_config.action_history.enabled
         # Reconnaissance support: information-gap features join the scorer
         # context, and the information-gain predictor's detached estimate is
@@ -212,7 +217,22 @@ class RecurrentPolicy(nn.Module):
                 context_size=QUERY_CONTEXT_DIM if self.query_gate_context_enabled else 0,
             )
             self.trust_head = TrustHead(recurrent_hidden_size=rc_cfg.hidden_size)
-            self.advice_scale = AdviceScale()
+            self.advice_scale = AdviceScale(fixed_value=policy_config.advice_scale.fixed_value())
+
+    def recurrent_query_input(self, previous_query: float | bool) -> float:
+        """The value fed to the GRU's q_{t-1} slot for a recorded previous
+        query indicator: the indicator itself, or 0.0 when
+        ``policy.recurrent.previous_query_input`` is false. The single place
+        this rule lives, used by live collection and every replay path."""
+        return float(previous_query) if self.previous_query_input_enabled else 0.0
+
+    def recurrent_input_semantics(self) -> dict:
+        """Recorded in checkpoints and compared on load (see marla.learning.checkpoint)."""
+        return {"previous_query_input": bool(self.previous_query_input_enabled)}
+
+    def advice_scale_semantics(self) -> dict | None:
+        """``None`` for a policy without consultation modules."""
+        return self.advice_scale.semantics() if self.consultation_enabled else None
 
     def architecture_features(self) -> dict[str, bool]:
         """Optional components that change parameter shapes, recorded in and
@@ -314,7 +334,7 @@ class RecurrentPolicy(nn.Module):
             [[recurrent_state.previous_reward]], dtype=torch.float32, device=device
         )
         previous_query = torch.tensor(
-            [[recurrent_state.previous_query]], dtype=torch.float32, device=device
+            [[self.recurrent_query_input(recurrent_state.previous_query)]], dtype=torch.float32, device=device
         )
         z = self.recurrent_core(
             graph_embedding,
@@ -383,7 +403,7 @@ class RecurrentPolicy(nn.Module):
 
     def apply_advice(
         self, z: Tensor, base_logits: Tensor, confidence_local: Tensor, consulted_indices: Tensor,
-        subnet_discouragement: Tensor | None = None,
+        subnet_discouragement: Tensor | None = None, fixed_trust: float | None = None,
     ) -> AdvisedOutput:
         """Sparse, subnet-scoped advice residual (subnet-scoped consultation spec, section 10).
 
@@ -433,7 +453,14 @@ class RecurrentPolicy(nn.Module):
         base_logits_local = base_logits[consulted_indices]
         agreement = compute_agreement_features(base_logits_local, log_odds_local)
 
-        beta = self.trust_head(z, summary, agreement)
+        # fixed_trust (evaluation controls only, e.g. inference-only
+        # assistance with beta = 0.5): the trust head is not evaluated at
+        # all, so an untrained or absent trust head cannot influence the
+        # result. Otherwise beta is the learned trust head's output.
+        if fixed_trust is not None:
+            beta = base_logits.new_tensor(float(fixed_trust))
+        else:
+            beta = self.trust_head(z, summary, agreement)
         alpha = self.advice_scale()
 
         sparse_residual = base_logits.new_zeros(base_logits.shape)

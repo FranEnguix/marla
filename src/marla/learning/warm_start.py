@@ -39,7 +39,13 @@ from typing import Any
 
 import torch
 
-from marla.learning.checkpoint import POLICY_REPRESENTATION_VERSION
+from marla.learning.checkpoint import (
+    POLICY_REPRESENTATION_VERSION,
+    AdviceScaleMismatchError,
+    RecurrentInputMismatchError,
+    check_architecture_semantics,
+    saved_advice_scale_semantics,
+)
 from marla.learning.recurrent_policy import RecurrentPolicy
 
 # Top-level modules that exist only for consultation (MARLA_FULL).
@@ -71,6 +77,12 @@ class WarmStartReport:
     newly_initialized: list[str] = field(default_factory=list)
     transferred_parameters: int = 0
     newly_initialized_parameters: int = 0
+    # Consultation parameters of an assisted source with no place in the
+    # target (e.g. a learned advice_scale.alpha_bar when the target uses a
+    # fixed scale): listed, never silently dropped.
+    discarded_source_consultation: list[str] = field(default_factory=list)
+    source_advice_scale: dict | None = None
+    target_advice_scale: dict | None = None
     optimizer_policy: str = "fresh Adam (no optimizer state transferred); fresh LR scheduler; counters start at 0"
 
     def to_dict(self) -> dict[str, Any]:
@@ -138,6 +150,10 @@ def warm_start_policy(
         t = bool(target["architecture_features"].get(name, False))
         if s != t:
             problems.append(f"architecture feature {name}: checkpoint {s}, target {t}")
+    try:
+        check_architecture_semantics(data, policy, path)
+    except (AdviceScaleMismatchError, RecurrentInputMismatchError) as exc:
+        problems.append(str(exc))
     saved_reward = data.get("finish_reward_semantics")
     if expected_finish_reward is not None and saved_reward != expected_finish_reward:
         problems.append(f"FINISH-reward semantics: checkpoint {saved_reward!r}, target {expected_finish_reward!r}")
@@ -184,4 +200,9 @@ def warm_start_policy(
         newly_initialized=fresh,
         transferred_parameters=sum(numel[n] for n in transferred),
         newly_initialized_parameters=sum(numel[n] for n in fresh),
+        discarded_source_consultation=sorted(
+            n for n in source_state if n not in target_state and is_consultation_parameter(n)
+        ),
+        source_advice_scale=saved_advice_scale_semantics(data),
+        target_advice_scale=policy.advice_scale_semantics(),
     )

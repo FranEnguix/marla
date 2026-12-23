@@ -34,6 +34,11 @@ class ExperimentConfig(MarlaBaseModel):
     run_id: str | None = None
     phase: Literal["training", "evaluation"] = "training"
     seed: int
+    # Free-form provenance labels (e.g. the research protocol and job a run
+    # belongs to: protocol, protocol_version, difficulty, replicate, job).
+    # Recorded with the run; never read by training or evaluation. Empty
+    # (the default) is omitted from config_hash.
+    labels: dict[str, str] = Field(default_factory=dict)
 
 
 class ExecutionConfig(MarlaBaseModel):
@@ -67,10 +72,45 @@ class AgentIdentityConfig(MarlaBaseModel):
     password_env: str | None = None
 
 
+class SeedCollectionConfig(MarlaBaseModel):
+    """An explicit, frozen scenario seed collection (see
+    :mod:`marla.scenarios.seed_collection`) that supplies every episode seed
+    of a training run instead of MARLA's sequential per-environment seeds.
+
+    ``path``: a seed-list CSV -- ``marla-benchmark://<family>_<split>.csv``
+    for the packaged IJCAI benchmark lists, or a filesystem path (relative
+    to the config file). ``sha256``: when set, the file must match it
+    exactly. ``streams``: the benchmark training streams (the ``stream``
+    column) this run may use; ``None`` uses every row. ``assignment``:
+    how the run's environment streams split the seeds (``interleaved``:
+    env ``i`` of ``n`` takes positions ``i, i+n, ...``). ``on_exhaustion``:
+    ``error`` (default) stops with an error when a stream runs out;
+    ``cycle`` must be chosen explicitly to restart a stream's own seeds.
+    ``start_after_warm_start``: for a continuation warm-started from a
+    parent trained on the same collection, start at the first index after
+    every position the parent consumed (read from the parent checkpoint's
+    ``seed_collection_state``; requires ``warm_start.checkpoint`` and
+    ``start_index: 0``), so both continuations of a replicate share one
+    unused seed region and never replay the parent's episodes.
+    Never a silent fallback to generated seeds."""
+
+    path: str
+    sha256: str | None = None
+    split: Literal["train", "validation", "test"] = "train"
+    streams: list[int] | None = None
+    start_index: int = Field(default=0, ge=0)
+    assignment: Literal["interleaved"] = "interleaved"
+    on_exhaustion: Literal["error", "cycle"] = "error"
+    start_after_warm_start: bool = False
+
+
 class EnvironmentConfig(MarlaBaseModel):
     mode: Literal["simulation"] = "simulation"
     scenario: str
     max_episode_steps: int = Field(gt=0)
+    # Explicit scenario seed collection for training episodes; None (the
+    # default) keeps MARLA's sequential seeds and is omitted from config_hash.
+    seed_collection: SeedCollectionConfig | None = None
 
 
 # FINISH reward (see marla.environment.finish), with N sensitive targets in the
@@ -164,6 +204,17 @@ class RecurrentConfig(MarlaBaseModel):
     # these explicitly.
     visible_target_progress: bool = True
     visible_subnet_exploration: bool = False
+    # Whether x_t includes the previous decision's query indicator q_{t-1}
+    # (spec section 13). True (the default) is the historical input. False
+    # keeps the GRU input width -- so weights stay compatible with every
+    # checkpoint -- but feeds a constant 0 in that slot, at collection and in
+    # PPO replay alike: a policy then cannot condition its recurrent state on
+    # whether it consulted, and an independently trained policy evaluated
+    # with consultation sees exactly the recurrent inputs it was trained on.
+    # (The previous training reward still includes any consultation cost --
+    # see docs/ijcai_protocol.rst.) Recorded in checkpoints and checked on
+    # load and warm start. config_hash omits the default True.
+    previous_query_input: bool = True
 
 
 class ConstantSchedulerConfig(MarlaBaseModel):
@@ -484,6 +535,37 @@ class InformationGainConfig(MarlaBaseModel):
     loss_coefficient: float = Field(default=0.1, ge=0)
 
 
+LN2 = 0.6931471805599453  # softplus(0): the learned advice scale's initial value
+
+
+class AdviceScaleConfig(MarlaBaseModel):
+    """The global advice scale alpha in ``L' = L + beta * alpha * u``
+    (:class:`marla.learning.advice.AdviceScale`; consultation policies only).
+
+    ``learned`` (default, historical): ``alpha = softplus(alpha_bar)``,
+    trained by PPO from alpha = ln 2. ``fixed``: alpha is the constant
+    ``value`` (required, > 0) for the whole run and every evaluation -- a
+    non-trainable buffer, excluded from optimization, independent of the
+    initialization seed. A fixed scale removes the trust/scale
+    non-identifiability (only beta * alpha enters the logits), so learned
+    trust is interpretable relative to a known scale. config_hash omits the
+    default learned block."""
+
+    mode: Literal["learned", "fixed"] = "learned"
+    value: float | None = None
+
+    @model_validator(mode="after")
+    def _check_value(self) -> "AdviceScaleConfig":
+        if self.mode == "fixed" and (self.value is None or not self.value > 0):
+            raise ValueError("policy.advice_scale.mode: fixed requires value > 0 (e.g. 0.6931471805599453 = ln 2)")
+        if self.mode == "learned" and self.value is not None:
+            raise ValueError("policy.advice_scale.value applies to mode: fixed only")
+        return self
+
+    def fixed_value(self) -> float | None:
+        return float(self.value) if self.mode == "fixed" else None
+
+
 class PolicyConfig(MarlaBaseModel):
     algorithm: Literal["recurrent_ppo"] = "recurrent_ppo"
     graph_encoder: GraphEncoderConfig
@@ -498,6 +580,7 @@ class PolicyConfig(MarlaBaseModel):
     action_history: ActionHistoryConfig = Field(default_factory=ActionHistoryConfig)
     information_gain: InformationGainConfig = Field(default_factory=InformationGainConfig)
     query_gate: QueryGateConfig = Field(default_factory=QueryGateConfig)
+    advice_scale: AdviceScaleConfig = Field(default_factory=AdviceScaleConfig)
 
     @model_validator(mode="after")
     def _information_gain_requires_evidence(self) -> "PolicyConfig":

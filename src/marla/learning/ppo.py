@@ -503,7 +503,9 @@ def _replay_chunk_z_only(policy: RecurrentPolicy, chunk: SequenceChunk, device: 
             record.compatibility_features.to(device),
         )
         previous_reward_t = torch.tensor([[previous_reward]], dtype=torch.float32, device=device)
-        previous_query_t = torch.tensor([[previous_query]], dtype=torch.float32, device=device)
+        previous_query_t = torch.tensor(
+            [[policy.recurrent_query_input(previous_query)]], dtype=torch.float32, device=device
+        )
         z = policy.recurrent_core(
             graph_embedding, record.visible_progress.unsqueeze(0).to(device),
             previous_action_embedding.unsqueeze(0).to(device), previous_reward_t, previous_query_t,
