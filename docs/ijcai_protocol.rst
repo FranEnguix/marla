@@ -50,13 +50,13 @@ A and B evaluate the same independently trained checkpoint, and C and D the
 same assisted checkpoint. Both continuations of a replicate are warm-started
 from the same pretrained parent. Evaluation never updates parameters.
 
-Research configuration (``ijcai-v1``)
+Research configuration (``ijcai-v2``)
 -------------------------------------
 
 ``examples/ijcai/independent.yaml`` and ``examples/ijcai/assisted.yaml`` are
-the templates. :func:`marla.campaign.protocol.check_research_config` verifies a
-config against the frozen design decisions. Two new configuration fields matter
-here:
+the templates (``protocol_version: '2'``).
+:func:`marla.campaign.protocol.check_research_config` verifies a config against
+the frozen design decisions. The following configuration fields matter here:
 
 ``policy.advice_scale``
     ``mode: fixed`` with ``value: 0.6931471805599453`` (ln 2) makes the advice
@@ -70,10 +70,70 @@ here:
 ``policy.recurrent.previous_query_input``
     ``false`` removes the previous-consultation indicator from the GRU input in
     every condition (``true`` is the historical default). Mismatched checkpoints
-    are refused (``RecurrentInputMismatchError``). The previous *reward* is still
-    a GRU input and includes the consultation cost (``-0.1`` after a
-    consultation). Under conditions B and D, and during assisted training, the
-    GRU therefore still sees when a consultation happened, indirectly.
+    are refused (``RecurrentInputMismatchError``).
+
+``policy.recurrent.previous_reward_input``
+    Which reward the GRU receives as its previous-reward input.
+    ``training`` (the historical default) is the training reward: the NASimEmu
+    reward, including the FINISH reward, minus the consultation cost (0.1 after
+    a consultation). Under ``training`` the GRU therefore still sees, indirectly,
+    when a consultation happened. ``environment`` (the IJCAI setting, required
+    by ``check_research_config``) is the NASimEmu reward alone, FINISH reward
+    included. Consultation expenditure then appears only in the PPO objective,
+    which is unchanged: returns, advantages and the consultation cost of 0.1 are
+    the same under both settings. With ``environment``, two episodes with the
+    same observations, actions and environment rewards give the GRU identical
+    inputs whether or not anyone consulted. The checkpoint metadata
+    (``recurrent_input_semantics``) records the setting. Checkpoints saved before
+    the field existed are read as ``training``, never silently reinterpreted. A
+    consultation-capable checkpoint is refused by a policy with a different
+    setting. An independent checkpoint has no consultation parameters and is
+    accepted by either. Condition B requires ``environment``.
+
+``agents[plan_maker].model``
+    The IJCAI configurations pin ``Qwen/Qwen3.5-9B`` at revision
+    ``c202236235762e1c871ad0ccb60c8ee5ba337b9a`` (BF16, static KV cache of
+    8,192 tokens, greedy decoding). The repository-wide default model is
+    unchanged. This choice departs from the historical model benchmark's
+    pre-registered eligibility rule, which selected Qwen3.8-27B on offline
+    recommendation quality (top-1 productivity 0.88 against 0.72, AUC 0.80
+    against 0.69). The 9B was adopted for the campaign's computational budget,
+    and the historical result is kept unchanged. The 9B's offline quality is
+    lower, and its downstream effect on the RL agent is unmeasured.
+
+Consultation budget
+-------------------
+
+``consultation_allowance_gpu_seconds`` is a **soft ceiling**. A request is
+admitted while the remaining budget is positive. An admitted request always
+completes, including its correction rounds, and is charged in full, so the
+spend in an episode can exceed the allowance by less than one request. That
+overrun is recorded (``budget_largest_single_charge_gpu_seconds``) and is
+never presented as a strict maximum. The budget is charged in *equivalent
+uncached* seconds: a cache hit is charged its recorded original latency, so a
+condition gains no budget from an earlier condition having filled the cache.
+``episodes.csv`` keeps the logical consultation count, the cache replays, the
+physical inference seconds, the equivalent seconds and the unused allowance in
+separate columns.
+
+Condition B calibration
+-----------------------
+
+B's consultation probability is :math:`p_{B,d}=\min(1, B/\hat C_d)`.
+:math:`B` is the per-episode allowance. :math:`\hat C_d` is the mean cost of
+always consulting along *independent baseline validation* trajectories of
+difficulty :math:`d`. :mod:`marla.campaign.calibration` defines the record
+format (``ijcai-condition-b-calibration-v1``) and its validation. The source must
+be the baseline condition, an independent checkpoint and the validation split.
+Sources naming assisted training, condition D, test splits or Stage 7 are
+rejected, as are success, return, trust or query-rate fields. The planner adds
+one ``calibrate_condition_b_<difficulty>`` job after the baseline validation
+jobs. Every B job, and every control that reuses B's budget, depends on it.
+Job configs carry a ``PENDING`` placeholder until a validated record exists.
+:func:`~marla.campaign.calibration.require_calibration` raises
+``PendingDecisionError`` when the record is missing, so condition B cannot run
+uncalibrated. The unrestricted regime keeps the calibrated probability and
+removes only the expenditure ceiling.
 
 Frozen seed collections
 -----------------------
@@ -107,16 +167,16 @@ Evaluation controls
 * ``advice_application="ignore"``: the Plan Maker is consulted but its advice
   is discarded (a diagnostic);
 * ``consultation_allowance_gpu_seconds``: a per-episode budget of measured
-  inference time. Consultation stops once the budget is spent; there is no
-  pacing and no obligation to spend it.
+  inference time (a soft ceiling, see below). Consultation stops once the
+  budget is spent; there is no pacing and no obligation to spend it.
 
 Condition B uses
 :func:`marla.evaluation.checkpoint_eval.build_inference_assistance_policy`. It
 loads an independent checkpoint strictly and copies every parameter into a
 consultation-capable policy, verifying that each copy is equal. The run is
 refused if the checkpoint already has consultation parameters, if the
-configuration enables the previous-query input, or if the advisor's advice scale
-is not fixed. The untrained gate and trust head exist but are never evaluated.
+configuration enables the previous-query input or uses the training reward as
+the previous-reward input, or if the advisor's advice scale is not fixed. The untrained gate and trust head exist but are never evaluated.
 
 Consultation decisions use their own random stream
 (``consultation_stream_seed``), separate from action and FINISH sampling.
@@ -154,12 +214,34 @@ cost separate, and documents how cache hits, failures and retries are counted.
 Planning and analysis
 ---------------------
 
-:mod:`marla.campaign.planner` builds the dry-run job graph and validates it.
+:mod:`marla.campaign.planner` builds the dry-run job graph and validates it,
+rejecting duplicate jobs and B jobs without a calibration dependency.
+Experimental packages (``package_spec``):
+
+* ``P1``: the four conditions, the four difficulties and the five comparisons;
+* ``P1+``: P1, plus random and early consultation on the assisted checkpoint
+  (at B's calibrated budget) and fixed trust 0.5 in D. These controls run on
+  Medium and Hard only, reuse the trained checkpoints and need no extra
+  training. RQ3 is evaluated at the selected allowance only;
+* ``P2``: P1+, plus two additional allowance levels for B and D;
+* ``P3``: P2, plus the entropy reference, the advice-ignored diagnostic, B's
+  trust sensitivity and unrestricted B and D.
+
+One PPO update consumes 1,024 transitions (4 environments × 256 steps). With 4
+epochs of 64-step sequences in minibatches of 8, that is 8 optimizer steps per
+update. So 4,096, 8,192, 16,384 and 32,768 continuation steps give 4, 8, 16 and
+32 updates, and 32, 64, 128 and 256 optimizer steps.
+
 :mod:`marla.campaign.job_configs` turns planned jobs into configs and evaluation
-specs. :mod:`marla.campaign.statistics` provides paired replicate-level
-statistics: a two-level paired bootstrap, sign-flip tests, Holm correction and
-equal difficulty weighting. :mod:`marla.campaign.analysis` computes the RQ1–RQ3
-metrics with training and evaluation episodes kept separate.
+specs. :mod:`marla.campaign.seed_capacity` checks the frozen training seed lists
+against a workload: pretraining plus both continuations sharing one region,
+existing consumption, missing streams, and cross-split overlap.
+:mod:`marla.campaign.statistics` provides paired replicate-level statistics: a
+two-level paired bootstrap, sign-flip tests and Holm correction, with equal
+difficulty weighting. Sign-flip tests are exact up to 16 units and use Monte
+Carlo resampling beyond that, so pooled tests over more than 16 replicate ×
+difficulty units are supported. :mod:`marla.campaign.analysis` computes the
+RQ1–RQ3 metrics, keeping training and evaluation episodes separate.
 :mod:`marla.campaign.costs` produces the computational-cost estimates. The
 planning scripts refuse to run when ``MARLA_CAMPAIGN_EXECUTE`` is set or when
 given ``--execute``, ``--launch`` or ``--run``.
