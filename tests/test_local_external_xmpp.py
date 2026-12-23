@@ -133,6 +133,11 @@ def _v0_10_0_config_hash(config) -> str:
     for block in ("action_history", "subnet_discouragement", "subnet_scan_status"):
         assert dumped["consultation"].pop(block)["enabled"] is False
     assert dumped.pop("warm_start") == {"checkpoint": None}
+    # IJCAI research-configuration fields, all at their defaults
+    assert dumped["policy"].pop("advice_scale") == {"mode": "learned", "value": None}
+    assert dumped["policy"]["recurrent"].pop("previous_query_input") is True
+    assert dumped["experiment"].pop("labels") == {}
+    assert dumped["environment"].pop("seed_collection") is None
     for agent in dumped.get("agents") or []:
         assert agent["model"].pop("static_kv_cache")["enabled"] is False
     return hashlib.sha256(json.dumps(dumped, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
