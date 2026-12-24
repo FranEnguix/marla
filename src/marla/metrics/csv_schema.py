@@ -112,6 +112,7 @@ DECISIONS_NULLABLE_INTEGER_COLUMNS: tuple[str, ...] = (
     "plan_maker_kv_cache_capacity_tokens",
     "plan_maker_context_required_tokens",
     "plan_maker_kv_cache_headroom_tokens",
+    "routing_candidate_action_count",
     "plan_maker_history_length",
     # None for FINISH.
     "selected_action_prior_attempts",

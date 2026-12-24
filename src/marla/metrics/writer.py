@@ -50,7 +50,11 @@ import yaml
 from marla.config.loader import config_hash, redacted_config_dict
 from marla.config.models import Config
 from marla.environment.action_compatibility import CompatibilityStatus, compatibility_status_from_vector
-from marla.environment.consultation_scope import extract_action_subnet
+from marla.environment.consultation_scope import (
+    extract_action_subnet,
+    select_consulted_actions,
+    select_consulted_subnet,
+)
 from marla.learning.checkpoint import save_checkpoint
 from marla.learning.decision import hierarchical_action_probabilities
 from marla.learning.masking import masked_entropy
@@ -140,6 +144,13 @@ _DECISIONS_FIELDS = [
     # duplicated there to avoid two columns carrying the same value).
     "consultation_scope", "consulted_subnet", "global_candidate_action_count",
     "consulted_candidate_action_count", "consultation_action_reduction_ratio",
+    # Size of the subnet a consultation WOULD send on this decision (the
+    # deterministic routing of marla.environment.consultation_scope applied to
+    # the base logits), on every CONTINUE decision whether or not it was
+    # queried; None for FINISH. Cost diagnostic for the condition B
+    # calibration (marla.campaign.calibration, request_size_latency_model);
+    # equals consulted_candidate_action_count on queried decisions.
+    "routing_candidate_action_count",
     "selected_action_in_consulted_subnet", "base_top_action_subnet", "final_top_action_subnet",
     # Action/target compatibility (spec sections 14-15) -- all driven by the
     # single authoritative marla.environment.action_compatibility helper, so
@@ -517,6 +528,19 @@ def _extract_action_subnet_defensively(action) -> int | None:
         return None
 
 
+def _routing_candidate_action_count(record: StepRecord) -> int | None:
+    """Candidates a consultation would send on this CONTINUE decision (None for FINISH)."""
+    if record.stop_selected or record.base_logits is None or record.base_logits.numel() == 0:
+        return None
+    if record.consulted_action_indices is not None:
+        return len(record.consulted_action_indices)
+    try:
+        subnet = select_consulted_subnet(record.legal_action_descriptors, record.base_logits.detach().cpu())
+        return len(select_consulted_actions(record.legal_action_descriptors, subnet).consulted_actions)
+    except ValueError:
+        return None
+
+
 def _decision_row(record: StepRecord, advantage: float, return_target: float) -> dict[str, Any]:
     """Builds one decisions.csv row from a still-live ``StepRecord``.
 
@@ -697,6 +721,7 @@ def _decision_row(record: StepRecord, advantage: float, return_target: float) ->
         "consultation_scope": "subnet_scoped" if record.sampled_query else None,
         "consulted_subnet": record.consulted_subnet,
         "global_candidate_action_count": record.global_candidate_action_count,
+        "routing_candidate_action_count": _routing_candidate_action_count(record),
         "consulted_candidate_action_count": consulted_candidate_action_count,
         "consultation_action_reduction_ratio": consultation_action_reduction_ratio,
         "selected_action_in_consulted_subnet": selected_action_in_consulted_subnet,
