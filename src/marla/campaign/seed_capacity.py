@@ -95,7 +95,8 @@ def requirement(inv: StreamInventory, replicates: int, pretraining_steps: int, c
     pre = math.ceil(pretraining_steps / length) + num_envs
     cont = math.ceil(continuation_steps / length) + num_envs
     need = already_consumed + pre + cont
-    available = min(inv.streams.values()) if inv.streams else 0
+    # the streams this campaign consumes (one per replicate); a missing stream counts as 0
+    available = min(inv.streams.get(r, 0) for r in range(replicates)) if replicates else 0
     existing = len(inv.streams)
     missing = max(0, replicates - existing)
     extra = sum(max(0, need - inv.streams.get(r, 0)) for r in range(replicates))

@@ -347,6 +347,15 @@ def test_seed_requirement_arithmetic():
     assert c.episode_length == 5.0 and c.per_stream_required == 800 + 4 + 200 + 4
 
 
+
+def test_seed_availability_counts_only_the_streams_the_campaign_consumes():
+    inv = StreamInventory("x", {0: 9000, 1: 9500, 2: 9000, 3: 200, 4: 200}, witness_mean=10.0, horizon=40,
+                          requested_seed_overlap=0, fingerprint_duplicates=0)
+    r = requirement(inv, 3, pretraining_steps=4_000, continuation_steps=1_000, assumption="optimistic")
+    assert r.per_stream_available == 9000 and r.sufficient
+    assert requirement(inv, 5, 4_000, 1_000, "optimistic").per_stream_available == 200
+    assert requirement(inv, 6, 4_000, 1_000, "optimistic").per_stream_available == 0  # stream 5 missing
+
 EXTENDED_TRAIN_STREAM_ROWS = {"easy": 19000, "medium": 9000, "hard": 7000, "very_hard": 6000}
 
 
