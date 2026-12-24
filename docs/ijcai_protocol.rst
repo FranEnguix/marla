@@ -50,8 +50,113 @@ A and B evaluate the same independently trained checkpoint, and C and D the
 same assisted checkpoint. Both continuations of a replicate are warm-started
 from the same pretrained parent. Evaluation never updates parameters.
 
-Research configuration (``ijcai-v3``)
--------------------------------------
+Protocol version and campaigns (``ijcai-v4``)
+---------------------------------------------
+
+``IJCAI_RESEARCH_CONFIG_VERSION`` is ``ijcai-v4``. This version is the
+2026-12-24 protocol amendment, Reduced 3. The scientific campaign covers
+**Medium, Hard and Very Hard** (``ACTIVE_DIFFICULTIES``) with 40 test episodes
+per evaluation cell. Easy was removed for computational and deadline reasons
+only, before any campaign outcome existed. Easy remains a certified benchmark
+family for diagnostic and historical use (``DIFFICULTIES`` keeps all four
+families, and its order still derives the per-difficulty experiment seeds, so
+the retained families keep their v3 seeds). Everything else is ``ijcai-v3``
+unchanged: conditions, comparisons, P1+ controls on Medium and Hard,
+architecture, Plan Maker, cache, PPO schedule, allowance and condition B
+calibration.
+
+The frozen campaigns live in :mod:`marla.campaign.planner`. Each one records the
+protocol version it belongs to (``campaign_protocol_version``,
+``protocol_identity(campaign)``, and the ``research_config_version`` field of
+the run provenance):
+
+.. list-table::
+   :header-rows: 1
+
+   * - Campaign
+     - Protocol
+     - Role
+     - Difficulties
+     - Test episodes per cell
+     - Training jobs
+     - Test cells
+   * - ``Reduced-3``
+     - ``ijcai-v4``
+     - primary
+     - Medium, Hard, Very Hard
+     - 40
+     - 27
+     - 54
+   * - ``Reduced-4``
+     - ``ijcai-v4``
+     - first fallback
+     - Medium, Hard, Very Hard
+     - 30
+     - 27
+     - 54
+   * - ``Reduced-5``
+     - ``ijcai-v4``
+     - emergency fallback
+     - Medium, Hard, Very Hard
+     - 20
+     - 27
+     - 54
+   * - ``P1+-03`` / ``P1+-02`` / ``P1+-01``
+     - ``ijcai-v3``
+     - historical (not active)
+     - all four
+     - 50 / 40 / 20
+     - 36
+     - 66
+
+The fallbacks are the primary plan with fewer test episodes per cell. Each
+fallback's test rows are a deterministic prefix of the same frozen test list,
+as checked by :func:`~marla.campaign.planner.validate_fallback_nesting`.
+:func:`~marla.campaign.planner.validate_frozen_plan` additionally rejects jobs
+on a difficulty outside the campaign's protocol, and any test cell that does
+not share its difficulty's paired test subset.
+
+Benchmark certification
+-----------------------
+
+Every row of a frozen benchmark seed list is a realization that
+:class:`marla.scenario.benchmark.Certifier` accepted when the list was built
+(``build_pool``/``scan_pool`` admit a seed only if ``certify(seed).accepted``
+and its canonical fingerprint is new). Acceptance requires all of:
+
+1. the family rules: target count in range, and every target-bearing subnet
+   holds a target;
+2. static solvability of the realized network
+   (:func:`marla.scenario.solvability.check_solvability`: ``PROVEN_SOLVABLE``,
+   i.e. a firewall-permitted path to ROOT on every sensitive host);
+3. a ground-truth completion witness replayed action by action through a
+   fresh ``NasimEmuAdapter`` reset with the same seed: every action is legal
+   and succeeds, ``objective_satisfied()`` holds (ROOT on *all* sensitive
+   hosts, NASimEmu ``Network.all_sensitive_hosts_compromised``; USER access
+   does not count), and FINISH then terminates successfully;
+4. the witness plus FINISH fits in the family horizon
+   (``witness_informed_length + 1 <= H``).
+
+The guarantee is joint objective feasibility within the episode limit for the
+exact realization MARLA plays for that seed. Exploits and privilege
+escalations have probability 1.0 in all four families, so the replay is
+deterministic. The witness uses hidden ground truth (it knows which hosts to
+attack), so it is a feasible length, not a proven shortest one, and says
+nothing about whether a learning agent succeeds. Firewall directions are
+taken from the per-direction service sets (an empty set closes that
+direction). The scenario plotter's "bidirectional" link label refers to
+topology adjacency only.
+
+Full per-candidate certificate records of the original 1,300-entry pools
+(2026-12-14) are kept in the research study directory. The 2026-12-24
+training-stream extensions were admitted by the same unchanged ``certify``;
+their per-row certificate records were not retained, but their rows record
+the admitting witness length. ``marla scenario benchmark-seeds REGISTRY
+FAMILY --verify`` reproduces every listed realization, and ``--recertify``
+re-runs every full certificate.
+
+Research configuration (``ijcai-v4``, unchanged since ``ijcai-v3``)
+-------------------------------------------------------------------
 
 ``examples/ijcai/independent.yaml`` and ``examples/ijcai/assisted.yaml`` are
 the templates (``protocol_version: '2'``).
@@ -306,7 +411,7 @@ Planning and analysis
 rejecting duplicate jobs and B jobs without a calibration dependency.
 Experimental packages (``package_spec``):
 
-* ``P1``: the four conditions, the four difficulties and the five comparisons;
+* ``P1``: the four conditions, the campaign's difficulties and the five comparisons;
 * ``P1+``: P1, plus random and early consultation on the assisted checkpoint
   (see "P1+ controls") and fixed trust 0.5 in D. These controls run on
   Medium and Hard only, reuse the trained checkpoints and need no extra
