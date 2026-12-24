@@ -61,7 +61,7 @@ from marla.campaign.protocol import (
 # Frozen request-size latency model of the condition B calibration (relative to the launch directory).
 LATENCY_MODEL_PATH = "calibration/latency_model.json"
 
-PLANNER_VERSION = "ijcai-campaign-planner-v3"
+PLANNER_VERSION = "ijcai-campaign-planner-v4"
 EXECUTION_ENV_VAR = "MARLA_CAMPAIGN_EXECUTE"
 
 
@@ -554,6 +554,14 @@ def validate_frozen_plan(jobs: list[Job], name: str) -> list[str]:
         n = len(test_cells.get(r, []))
         if n != expected_cells:
             problems.append(f"replicate {r}: {n} test evaluation cells != {expected_cells}")
+    stray = sorted({j.difficulty for j in jobs} - set(spec.difficulties))
+    if stray:
+        problems.append(f"jobs on difficulties outside the {campaign_protocol_version(name)} campaign: {stray}")
+    for d in spec.difficulties:
+        test_rows = {(j.seeds.get("collection"), j.seeds.get("first_rows")) for j in jobs
+                     if j.kind == "evaluation" and j.split == "test" and j.difficulty == d}
+        if len(test_rows) != 1:
+            problems.append(f"{d}: test cells do not share one paired test subset: {sorted(map(str, test_rows))}")
     return problems
 
 
