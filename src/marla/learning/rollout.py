@@ -82,6 +82,10 @@ class ConsultationResult:
     subnet_discouragement: float | None = None
     # True when the response was replayed from an advisory cache (no inference).
     cache_hit: bool = False
+    # KV-cache diagnostics of the (last) generation attempt (schema 1.8).
+    kv_cache_path: str | None = None
+    kv_cache_capacity_tokens: int | None = None
+    context_required_tokens: int | None = None
 
 
 @dataclass(frozen=True)
@@ -348,6 +352,14 @@ class StepRecord:
     budget_refused: bool | None = None
     budget_remaining_gpu_seconds: float | None = None
     plan_maker_cache_hit: bool | None = None
+    # Plan Maker KV-cache path of this consultation ("static" fast path,
+    # "dynamic_fallback" slow path, "dynamic" when no static cache is
+    # configured), configured static capacity and the request's required
+    # context (input + reserved output tokens); None when not queried, for
+    # cache replays and for backends that do not report them.
+    plan_maker_kv_cache_path: str | None = None
+    plan_maker_kv_cache_capacity_tokens: int | None = None
+    plan_maker_context_required_tokens: int | None = None
 
 
 @dataclass
@@ -883,6 +895,9 @@ class RolloutCollector:
                 budget_refused=decision["budget_refused"],
                 budget_remaining_gpu_seconds=decision["budget_remaining_gpu_seconds"],
                 plan_maker_cache_hit=decision["plan_maker_cache_hit"],
+                plan_maker_kv_cache_path=decision["plan_maker_kv_cache_path"],
+                plan_maker_kv_cache_capacity_tokens=decision["plan_maker_kv_cache_capacity_tokens"],
+                plan_maker_context_required_tokens=decision["plan_maker_context_required_tokens"],
                 selected_action_type=selected.action_type,
                 objective_satisfied=objective_satisfied_now,
                 objective_became_satisfied=objective_became_satisfied,
@@ -1064,6 +1079,9 @@ class RolloutCollector:
             "budget_refused": None,
             "budget_remaining_gpu_seconds": None,
             "plan_maker_cache_hit": None,
+            "plan_maker_kv_cache_path": None,
+            "plan_maker_kv_cache_capacity_tokens": None,
+            "plan_maker_context_required_tokens": None,
         }
         num_ordinary = step_out.num_ordinary_actions
 
@@ -1141,6 +1159,9 @@ class RolloutCollector:
         plan_maker_output_tokens: int | None = None
         plan_maker_total_tokens: int | None = None
         plan_maker_reasoning_tokens: int | None = None
+        plan_maker_kv_cache_path: str | None = None
+        plan_maker_kv_cache_capacity_tokens: int | None = None
+        plan_maker_context_required_tokens: int | None = None
         plan_maker_history_length: int | None = None
         plan_maker_subnet_discouragement: float | None = None
         discouragement_tensor: torch.Tensor | None = None
@@ -1214,6 +1235,9 @@ class RolloutCollector:
             plan_maker_output_tokens = result.output_tokens
             plan_maker_total_tokens = result.total_tokens
             plan_maker_reasoning_tokens = result.reasoning_tokens
+            plan_maker_kv_cache_path = getattr(result, "kv_cache_path", None)
+            plan_maker_kv_cache_capacity_tokens = getattr(result, "kv_cache_capacity_tokens", None)
+            plan_maker_context_required_tokens = getattr(result, "context_required_tokens", None)
             if result.status == "accepted":
                 assert result.scores is not None
                 plan_maker_validation_status = "accepted"
@@ -1324,6 +1348,9 @@ class RolloutCollector:
             "budget_refused": budget_refused,
             "budget_remaining_gpu_seconds": budget_remaining,
             "plan_maker_cache_hit": plan_maker_cache_hit,
+            "plan_maker_kv_cache_path": plan_maker_kv_cache_path,
+            "plan_maker_kv_cache_capacity_tokens": plan_maker_kv_cache_capacity_tokens,
+            "plan_maker_context_required_tokens": plan_maker_context_required_tokens,
             "consulted_subnet": consulted_subnet,
             "consulted_action_indices": consulted_action_indices,
             "global_candidate_action_count": global_candidate_action_count,

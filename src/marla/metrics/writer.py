@@ -123,6 +123,11 @@ _DECISIONS_FIELDS = [
     "plan_maker_top_action_id", "selected_action_plan_maker_rank", "beta", "alpha",
     "advice_changed_top_action",
     "plan_maker_input_tokens", "plan_maker_output_tokens", "plan_maker_total_tokens", "plan_maker_reasoning_tokens",
+    # Plan Maker KV-cache path/capacity/required context and the headroom
+    # (capacity - required; negative = the request fell back to the slow
+    # dynamic cache). Empty when not queried or for cache replays.
+    "plan_maker_kv_cache_path", "plan_maker_kv_cache_capacity_tokens", "plan_maker_context_required_tokens",
+    "plan_maker_kv_cache_headroom_tokens",
     "plan_maker_history_length", "predicted_information_gain", "steps_since_progress",
     "plan_maker_subnet_discouragement", "subnet_discouragement_applied",
     "consulted_subnet_probability", "consulted_subnet_probability_before_discouragement",
@@ -667,6 +672,15 @@ def _decision_row(record: StepRecord, advantage: float, return_target: float) ->
         "plan_maker_output_tokens": record.plan_maker_output_tokens,
         "plan_maker_total_tokens": record.plan_maker_total_tokens,
         "plan_maker_reasoning_tokens": record.plan_maker_reasoning_tokens,
+        "plan_maker_kv_cache_path": record.plan_maker_kv_cache_path,
+        "plan_maker_kv_cache_capacity_tokens": record.plan_maker_kv_cache_capacity_tokens,
+        "plan_maker_context_required_tokens": record.plan_maker_context_required_tokens,
+        "plan_maker_kv_cache_headroom_tokens": (
+            record.plan_maker_kv_cache_capacity_tokens - record.plan_maker_context_required_tokens
+            if record.plan_maker_kv_cache_capacity_tokens is not None
+            and record.plan_maker_context_required_tokens is not None
+            else None
+        ),
         "plan_maker_history_length": record.plan_maker_history_length,
         "predicted_information_gain": record.predicted_information_gain,
         "steps_since_progress": record.steps_since_progress,

@@ -167,6 +167,7 @@ class DirectConsultant:
         max_schema_revisions corrections before reporting schema_rejected."""
         current_prompt = prompt
         total_latency_ms = 0.0
+        response = BackendResponse(raw_text="", latency_ms=0.0)
 
         for _attempt in range(self._max_schema_revisions + 1):
             start = time.monotonic()
@@ -191,6 +192,9 @@ class DirectConsultant:
                 "output_tokens": response.output_tokens,
                 "total_tokens": response.total_tokens,
                 "reasoning_tokens": response.reasoning_tokens,
+                "kv_cache_path": response.kv_cache_path,
+                "kv_cache_capacity_tokens": response.kv_cache_capacity_tokens,
+                "context_required_tokens": response.context_required_tokens,
             }
             if discouragement is not None:
                 body["subnet_discouragement"] = discouragement
@@ -209,6 +213,9 @@ class DirectConsultant:
                     total_tokens=response.total_tokens,
                     reasoning_tokens=response.reasoning_tokens,
                     subnet_discouragement=validated.subnet_discouragement,
+                    kv_cache_path=response.kv_cache_path,
+                    kv_cache_capacity_tokens=response.kv_cache_capacity_tokens,
+                    context_required_tokens=response.context_required_tokens,
                 )
             except AdvisoryValidationError as exc:
                 current_prompt = build_correction_prompt(
@@ -217,6 +224,9 @@ class DirectConsultant:
                 )
 
         return ConsultationResult(
-            status="schema_rejected", scores=None, request_id=request_id, latency_ms=total_latency_ms
+            status="schema_rejected", scores=None, request_id=request_id, latency_ms=total_latency_ms,
+            kv_cache_path=response.kv_cache_path,
+            kv_cache_capacity_tokens=response.kv_cache_capacity_tokens,
+            context_required_tokens=response.context_required_tokens,
         )
 

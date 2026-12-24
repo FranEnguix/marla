@@ -81,6 +81,12 @@ class RequestRecord:
     input_tokens: int | None = None
     output_tokens: int | None = None
     candidate_count: int | None = None
+    # Plan Maker KV-cache path ("static" | "dynamic_fallback" | "dynamic"),
+    # configured static capacity and required context (input + reserved
+    # output tokens); None for cache replays and backends without them.
+    kv_cache_path: str | None = None
+    kv_cache_capacity_tokens: int | None = None
+    context_required_tokens: int | None = None
 
 
 def _percentile(values: list[float], q: float) -> float | None:
@@ -151,6 +157,11 @@ class ResourceLedger:
         actual = sum(r.latency_seconds for r in uncached)
         tokens_in = [r.input_tokens for r in self.requests if r.input_tokens is not None]
         tokens_out = [r.output_tokens for r in self.requests if r.output_tokens is not None]
+        paths = [r.kv_cache_path for r in uncached if r.kv_cache_path is not None]
+        capacities = sorted({r.kv_cache_capacity_tokens for r in uncached if r.kv_cache_capacity_tokens is not None})
+        required = [r.context_required_tokens for r in uncached if r.context_required_tokens is not None]
+        headroom = [r.kv_cache_capacity_tokens - r.context_required_tokens for r in uncached
+                    if r.kv_cache_capacity_tokens is not None and r.context_required_tokens is not None]
         return {
             "requests": len(self.requests),
             "accepted": sum(r.status == "accepted" for r in self.requests),
@@ -180,7 +191,23 @@ class ResourceLedger:
             "overhead_seconds": dict(self.overhead_seconds),
             "peak_gpu_memory_bytes": self.peak_gpu_memory_bytes,
             "peak_host_memory_bytes": self.peak_host_memory_bytes,
+            "kv_cache": {
+                "configured_capacity_tokens": capacities,
+                "requests_with_path": len(paths),
+                "static_path_requests": paths.count("static"),
+                "dynamic_fallback_requests": paths.count("dynamic_fallback"),
+                "dynamic_requests": paths.count("dynamic"),
+                "fallback_rate": (paths.count("dynamic_fallback") / len(paths)) if paths else None,
+                "max_context_required_tokens": max(required) if required else None,
+                "min_headroom_tokens": min(headroom) if headroom else None,
+            },
         }
+
+
+def _optional_int(value) -> int | None:
+    if value is None or value == "" or (isinstance(value, float) and math.isnan(value)):
+        return None
+    return int(float(value))
 
 
 def ledger_from_decision_rows(rows: list[dict]) -> ResourceLedger:
@@ -197,6 +224,9 @@ def ledger_from_decision_rows(rows: list[dict]) -> ResourceLedger:
             cache_hit=str(row.get("plan_maker_cache_hit")).lower() in ("true", "1"),
             input_tokens=int(float(row["plan_maker_input_tokens"])) if row.get("plan_maker_input_tokens") not in (None, "") else None,
             output_tokens=int(float(row["plan_maker_output_tokens"])) if row.get("plan_maker_output_tokens") not in (None, "") else None,
+            kv_cache_path=row.get("plan_maker_kv_cache_path") or None,
+            kv_cache_capacity_tokens=_optional_int(row.get("plan_maker_kv_cache_capacity_tokens")),
+            context_required_tokens=_optional_int(row.get("plan_maker_context_required_tokens")),
         ))
     return ledger
 

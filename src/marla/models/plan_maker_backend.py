@@ -27,6 +27,16 @@ class BackendResponse:
     # of tokens before its reasoning ended (raw_text is then empty).
     reasoning_tokens: int | None = None
     reasoning_truncated: bool = False
+    # KV-cache diagnostics (local backend only; None elsewhere):
+    # ``kv_cache_path`` is "static" (fixed-length compiled cache),
+    # "dynamic_fallback" (static cache configured but this request's
+    # context did not fit, so the slow dynamic cache was used) or
+    # "dynamic" (no static cache configured); ``kv_cache_capacity_tokens``
+    # is the configured static capacity and ``context_required_tokens`` the
+    # request's input tokens plus its reserved generation budget.
+    kv_cache_path: str | None = None
+    kv_cache_capacity_tokens: int | None = None
+    context_required_tokens: int | None = None
 
 
 class PlanMakerBackend(Protocol):

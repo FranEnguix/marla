@@ -272,6 +272,9 @@ class OrchestratorLifecycleBehaviour(OneShotBehaviour):
             total_tokens=outcome.payload.total_tokens if outcome.payload is not None else None,
             reasoning_tokens=outcome.payload.reasoning_tokens if outcome.payload is not None else None,
             subnet_discouragement=outcome.payload.subnet_discouragement if outcome.payload is not None else None,
+            kv_cache_path=outcome.payload.kv_cache_path if outcome.payload is not None else None,
+            kv_cache_capacity_tokens=outcome.payload.kv_cache_capacity_tokens if outcome.payload is not None else None,
+            context_required_tokens=outcome.payload.context_required_tokens if outcome.payload is not None else None,
         )
 
     async def _send_to_all(self, message_type: MessageType, conversation_id: str, performative: str) -> None:

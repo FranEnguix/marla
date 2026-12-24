@@ -44,6 +44,12 @@ CONDITION_B_TRUST = 0.5
 # docs/ijcai_protocol.rst). Qwen3.8-27B is kept as a historical reference only.
 PLAN_MAKER_MODEL = "Qwen/Qwen3.5-9B"
 PLAN_MAKER_REVISION = "c202236235762e1c871ad0ccb60c8ee5ba337b9a"
+# Static KV-cache capacity of the IJCAI Plan Maker (2026-12-24 decision, verified
+# by research/ijcai/cache_and_ppo_optimization_audit: the largest benchmark
+# request needs 11,812 tokens of input + reserved output; at 8,192 requests of
+# about 85+ candidates fell back to the ~5x slower dynamic cache). IJCAI
+# configurations only -- the general StaticKVCacheConfig default stays 8,192.
+PLAN_MAKER_STATIC_KV_CACHE_LEN = 12288
 
 RESEARCH_QUESTIONS = {
     "RQ1": "How does LLM assistance during training and inference affect the performance and autonomy of "
@@ -110,6 +116,7 @@ DESIGN_DECISIONS = {
     # the consultation cost; the PPO objective still subtracts the cost.
     "previous_reward_observation": "environment reward",
     "plan_maker_model": f"{PLAN_MAKER_MODEL}@{PLAN_MAKER_REVISION}",
+    "plan_maker_static_kv_cache_tokens": PLAN_MAKER_STATIC_KV_CACHE_LEN,
     "condition_B_probability": "p_B,d = min(1, B / C_hat_d), C_hat_d on independent baseline validation trajectories",
     "finish_reward": "+5 / -2 - 3 M/N",
     "consultation_cost": 0.10,
@@ -160,6 +167,11 @@ def check_research_config(config) -> list[str]:
         for m in models:
             if m.name != PLAN_MAKER_MODEL or m.revision != PLAN_MAKER_REVISION:
                 problems.append(f"Plan Maker must be {PLAN_MAKER_MODEL}@{PLAN_MAKER_REVISION} (got {m.name}@{m.revision})")
+            if not m.static_kv_cache.enabled or m.static_kv_cache.max_cache_len != PLAN_MAKER_STATIC_KV_CACHE_LEN:
+                problems.append(
+                    f"Plan Maker static KV cache must be enabled with max_cache_len {PLAN_MAKER_STATIC_KV_CACHE_LEN} "
+                    f"(got enabled={m.static_kv_cache.enabled}, max_cache_len={m.static_kv_cache.max_cache_len})"
+                )
     return problems
 
 
@@ -204,7 +216,8 @@ class DecisionRegistry:
         # above that need either extension (new certification run) or an
         # explicit decision to cycle (on_exhaustion: cycle).
         "training_seed_exhaustion_policy": PENDING,
-        "static_kv_cache_max_len": PENDING,  # 8192 overflows for large consulted subnets (Hard/Very Hard)
+        # Decided 2026-12-24 (8,192 overflowed for large consulted subnets).
+        "static_kv_cache_max_len": PLAN_MAKER_STATIC_KV_CACHE_LEN,
     })
 
     def resolve(self, name: str):

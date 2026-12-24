@@ -32,7 +32,8 @@ from marla.config.models import (
 # 1.5: AdvisoryRequestPayload.recent_actions (the agent's recent executed actions; None = not sent).
 # 1.6: AdvisoryRequestPayload.request_subnet_discouragement / AdvisoryResponsePayload.subnet_discouragement.
 # 1.7: optional observation.subnet_scan_completed (strict bool; consultation.subnet_scan_status).
-MESSAGE_SCHEMA_VERSION = "1.7"
+# 1.8: optional AdvisoryResponsePayload.kv_cache_path / kv_cache_capacity_tokens / context_required_tokens.
+MESSAGE_SCHEMA_VERSION = "1.8"
 
 # Optional field of the scoped observation (see build_scoped_observation).
 SUBNET_SCAN_COMPLETED_FIELD = "subnet_scan_completed"
@@ -231,6 +232,12 @@ class AdvisoryResponsePayload(BaseModel):
     total_tokens: int | None = None
     # Thinking mode only: generated tokens spent on reasoning (included in output_tokens).
     reasoning_tokens: int | None = None
+    # KV-cache diagnostics of the generating backend (schema 1.8; None for a
+    # backend without them): "static" | "dynamic_fallback" | "dynamic", the
+    # configured static capacity, and input + reserved output tokens.
+    kv_cache_path: Literal["static", "dynamic_fallback", "dynamic"] | None = None
+    kv_cache_capacity_tokens: int | None = None
+    context_required_tokens: int | None = None
     # Strength in [0, 1] with which the Plan Maker discourages continuing in
     # the consulted subnet (not a calibrated probability); present exactly
     # when the request asked for it.

@@ -40,7 +40,8 @@ Python/kernel-launch overhead then dominates consultation latency. The
 compilation happens once, in a short warm-up generation at load time
 (``static_cache_warmup_seconds``), not inside the first consultation. A
 request that does not fit the fixed length is served with the dynamic cache
-and counted (``static_cache_fallbacks``). Compiled decoding is faster but not
+(never truncated), counted (``static_cache_fallbacks``), logged as a warning,
+and reported per response (``BackendResponse.kv_cache_path``). Compiled decoding is faster but not
 bitwise repeatable (see :class:`marla.config.models.StaticKVCacheConfig`).
 
 The backend allocates ONE static cache and zeroes it (``reset()``) before each
@@ -54,11 +55,14 @@ training run, which the kernel OOM-killed after 16 h).
 
 from __future__ import annotations
 
+import logging
 import time
 from typing import Any
 
 from marla.models.plan_maker_backend import BackendResponse
 from marla.runtime.device import DeviceRequest, resolve_device
+
+logger = logging.getLogger(__name__)
 
 # Token that closes a reasoning block in thinking-capable chat models (Qwen3
 # family and successors). Matched by token id on the generated sequence, so
@@ -258,15 +262,28 @@ class LocalTransformersBackend:
             static_kv_cache=model_config.static_kv_cache.model_dump(),
         )
 
-    def _static_cache_kwargs(self, input_length: int, max_new_tokens: int) -> dict[str, Any]:
-        """generate() arguments selecting the fixed-length static cache, or none
-        (dynamic cache) when disabled or when this request would not fit."""
+    def _kv_cache_decision(self, input_length: int, max_new_tokens: int) -> tuple[str, dict[str, Any]]:
+        """(cache path, generate() kwargs) for one request.
+
+        A request whose context (input plus reserved generation budget) exceeds
+        the configured static capacity is never truncated: it falls back to
+        the dynamic cache -- correct but several times slower -- is counted in
+        ``static_cache_fallbacks`` and logged with its size and the shortfall.
+        """
         if self._static_cache_len is None:
-            return {}
-        if input_length + max_new_tokens > self._static_cache_len:
+            return "dynamic", {}
+        required = input_length + max_new_tokens
+        if required > self._static_cache_len:
             self.static_cache_fallbacks += 1
-            return {}
-        return {"past_key_values": self._reusable_static_cache()}
+            logger.warning(
+                "Plan Maker request needs %d context tokens (%d input + %d reserved output), %d more than the "
+                "static KV cache capacity of %d: falling back to the dynamic cache (slow path, no truncation; "
+                "fallback %d of this backend)",
+                required, input_length, max_new_tokens, required - self._static_cache_len,
+                self._static_cache_len, self.static_cache_fallbacks,
+            )
+            return "dynamic_fallback", {}
+        return "static", {"past_key_values": self._reusable_static_cache()}
 
     def _reusable_static_cache(self):
         """The backend's single fixed-length static cache, zeroed for a new request
@@ -325,13 +342,14 @@ class LocalTransformersBackend:
             inputs = self._tokenizer(prompt, return_tensors="pt").to(device)
 
         input_length = inputs["input_ids"].shape[-1]
+        kv_cache_path, cache_kwargs = self._kv_cache_decision(int(input_length), max_new_tokens)
         with self._torch.no_grad():
             output_ids = self._model.generate(
                 **inputs,
                 max_new_tokens=max_new_tokens,
                 pad_token_id=self._tokenizer.eos_token_id,
                 **self._generation_kwargs,
-                **self._static_cache_kwargs(input_length, max_new_tokens),
+                **cache_kwargs,
             )
 
         generated = output_ids[0][input_length:].tolist()
@@ -348,6 +366,9 @@ class LocalTransformersBackend:
             total_tokens=input_tokens + output_tokens,
             reasoning_tokens=reasoning_tokens if self.mode == "thinking" else None,
             reasoning_truncated=truncated,
+            kv_cache_path=kv_cache_path,
+            kv_cache_capacity_tokens=self._static_cache_len,
+            context_required_tokens=input_tokens + max_new_tokens,
         )
 
 

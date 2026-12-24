@@ -154,9 +154,14 @@ agents:
     generation:
       do_sample: false
     max_new_tokens: 256
+    # 12,288 tokens (2026-12-24 decision; IJCAI only): the largest benchmark
+    # request needs 11,812 tokens of input + reserved output, so every request
+    # stays on the compiled static-cache fast path. Over-capacity requests are
+    # never truncated -- they fall back to the slow dynamic cache and are
+    # logged and recorded (decisions.csv plan_maker_kv_cache_path).
     static_kv_cache:
       enabled: true
-      max_cache_len: 8192
+      max_cache_len: 12288
   prompt_version: nasimemu-plan-maker-v1
   knowledge:
     path: package://marla/knowledge/nasimemu_rules.yaml

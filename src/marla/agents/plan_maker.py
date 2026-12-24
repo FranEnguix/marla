@@ -218,6 +218,9 @@ class PlanMakerAgent(Agent):
             "output_tokens": response.output_tokens,
             "total_tokens": response.total_tokens,
             "reasoning_tokens": response.reasoning_tokens,
+            "kv_cache_path": response.kv_cache_path,
+            "kv_cache_capacity_tokens": response.kv_cache_capacity_tokens,
+            "context_required_tokens": response.context_required_tokens,
         }
         if discouragement is not None:
             payload["subnet_discouragement"] = discouragement
