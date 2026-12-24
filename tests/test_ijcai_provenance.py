@@ -90,3 +90,12 @@ def test_executor_refuses_without_campaign_specific_authorization(monkeypatch, t
     with pytest.raises(ExecutionRefusedError):
         asyncio.run(run_evaluation_job(spec, launch_dir=tmp_path, out_dir=tmp_path / "o"))
     assert not (tmp_path / "o").exists()
+
+
+def test_evaluation_refuses_a_checkpoint_that_changed_or_vanished():
+    from marla.campaign.executor import verify_checkpoint_unchanged
+
+    verify_checkpoint_unchanged("a" * 64, "a" * 64, "job")
+    for before, after in (("a" * 64, "b" * 64), (None, "a" * 64), ("a" * 64, None)):
+        with pytest.raises(RuntimeError, match="results not written"):
+            verify_checkpoint_unchanged(before, after, "job")

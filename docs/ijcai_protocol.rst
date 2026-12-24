@@ -214,7 +214,9 @@ written by :mod:`marla.campaign.executor` carries the same block in
 Physical and logical consultation costs, the cache path and the fallback rate
 are summarised from ``decisions.csv`` (``consultation_resources``). The
 executor refuses to run unless ``MARLA_CAMPAIGN_EXECUTION_AUTHORIZED`` names
-the spec's campaign, and nothing in MARLA calls it.
+the spec's campaign. It is reached only through ``marla campaign evaluate``,
+and the condition B calibration only through ``marla campaign calibrate``
+(:doc:`cli`). Both commands run one job when invoked and schedule nothing.
 
 Frozen seed collections
 -----------------------

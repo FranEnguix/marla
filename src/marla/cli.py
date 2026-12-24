@@ -22,6 +22,7 @@ from marla.runtime.device import DeviceResolutionError, resolve_device
 from marla.scenario.models import SolvabilityStatus
 from marla.scenario.preflight import preflight_check
 from marla.optuna_cli import register_optimize_command, study_app
+from marla.campaign.cli import campaign_app
 from marla.scenario_cli import format_preflight_failure, scenario_app
 from marla.scenarios.uri import MARLA_SCENARIO_URI_PREFIX
 from marla.utils.formatting import format_quantity
@@ -34,6 +35,7 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(scenario_app, name="scenario")
+app.add_typer(campaign_app, name="campaign")
 app.add_typer(study_app, name="study")
 register_optimize_command(app)
 

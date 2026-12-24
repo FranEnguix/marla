@@ -278,6 +278,26 @@ the extended list replaces the old one only after it validates together
 with the family's validation and test lists. Witnesses and certificates use hidden ground truth and
 are for offline use only.
 
+``marla campaign evaluate`` / ``calibrate``
+----------------------------------------------
+
+.. code-block:: text
+
+   marla campaign evaluate SPEC.json --launch-dir DIR [--device auto|cpu|gpu] [--safety-ceiling-seconds S]
+   marla campaign calibrate CAMPAIGN DIFFICULTY --launch-dir DIR
+
+Execute one planned IJCAI campaign job (:mod:`marla.campaign.cli`). Training
+jobs run through ``marla run`` on their materialised configs. ``evaluate``
+runs one evaluation cell and writes ``DIR/evaluations/<difficulty>/r<replicate>/<job_id>/``
+(``episodes.csv``, ``decisions.csv``, ``eval_meta.json`` with provenance and
+the resource ledger). It never overwrites results. A condition B (or
+B-calibrated control) spec loads the difficulty's calibration record and
+stops if the record is missing. ``calibrate`` builds that record from the
+baseline validation runs and the frozen latency model
+``DIR/calibration/latency_model.json`` (CPU, no LLM); once written, a record
+is never replaced. Both commands exit with code 3 unless
+``MARLA_CAMPAIGN_EXECUTION_AUTHORIZED`` equals the campaign name.
+
 ``marla profile``
 -------------------
 

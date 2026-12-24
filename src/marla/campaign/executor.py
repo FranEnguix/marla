@@ -65,6 +65,14 @@ def write_evaluation_run(out_dir: str | Path, spec: dict, *, episode_rows: list[
     return out
 
 
+def verify_checkpoint_unchanged(before: str | None, after: str | None, job_id: str) -> None:
+    """Evaluation never updates parameters: the source checkpoint file must hash identically before and
+    after the run (a missing file or any difference stops the job before its results are written)."""
+    if before is None or after is None or before != after:
+        raise RuntimeError(f"{job_id}: source checkpoint changed or missing during evaluation "
+                           f"(sha256 before {before}, after {after}); results not written")
+
+
 async def run_evaluation_job(spec: dict, *, launch_dir: str | Path, out_dir: str | Path,
                              calibration_records: dict | None = None, advisor_config_path: str | Path | None = None,
                              device: str = "auto", safety_ceiling_seconds: float | None = None) -> Path:
@@ -72,7 +80,7 @@ async def run_evaluation_job(spec: dict, *, launch_dir: str | Path, out_dir: str
     from marla.campaign.calibration import require_calibration
     from marla.campaign.job_configs import calibration_record_path, overrides_from_spec, resolve_condition_b
     from marla.campaign.protocol import PLAN_MAKER_MODEL
-    from marla.campaign.provenance import evaluation_provenance
+    from marla.campaign.provenance import evaluation_provenance, file_sha256
     from marla.config.loader import load_config
     from marla.evaluation.checkpoint_eval import evaluate_checkpoint, load_run_config
     from marla.metrics.writer import build_decision_rows, build_episode_rows
@@ -92,6 +100,7 @@ async def run_evaluation_job(spec: dict, *, launch_dir: str | Path, out_dir: str
     collection = load_seed_collection(benchmark_resource_path(name), expected_split=sc["split"],
                                       expected_sha256=sc["sha256"], family=spec["difficulty"])
     run_dir = launch_dir / spec["checkpoint_run_dir"]
+    checkpoint_sha256_before = file_sha256(run_dir / "checkpoint.pt")
     advisor = load_config(Path(advisor_config_path)) if spec.get("advisor_config") else None
     result = await evaluate_checkpoint(
         run_dir, seed_start=collection.entries[0].requested_seed, num_episodes=int(spec["num_episodes"]),
@@ -107,6 +116,8 @@ async def run_evaluation_job(spec: dict, *, launch_dir: str | Path, out_dir: str
         calibration_path=(launch_dir / calibration_record_path(spec["difficulty"])) if calibration else None,
         calibration_record=calibration,
     )
+    verify_checkpoint_unchanged(checkpoint_sha256_before, provenance["source_checkpoint"]["sha256"], spec["job_id"])
+    provenance["source_checkpoint"]["sha256_before_evaluation"] = checkpoint_sha256_before
     return write_evaluation_run(out_dir, spec, episode_rows=build_episode_rows(config, result.summaries),
                                 decision_rows=build_decision_rows(result.records, zeros, zeros),
                                 evaluation_metadata=result.evaluation_metadata(), provenance=provenance)
