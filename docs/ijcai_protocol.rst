@@ -92,9 +92,11 @@ the frozen design decisions. The following configuration fields matter here:
 
 ``agents[plan_maker].model``
     The IJCAI configurations pin ``Qwen/Qwen3.5-9B`` at revision
-    ``c202236235762e1c871ad0ccb60c8ee5ba337b9a`` (BF16, static KV cache of
-    8,192 tokens, greedy decoding). The repository-wide default model is
-    unchanged. This choice departs from the historical model benchmark's
+    ``c202236235762e1c871ad0ccb60c8ee5ba337b9a`` (BF16, greedy decoding, static
+    KV cache of 12,288 tokens -- IJCAI configurations only, verified
+    2026-12-24; requests that do not fit fall back to the dynamic cache, are
+    never truncated, and are recorded in ``plan_maker_kv_cache_path``). The
+    repository-wide default model and cache length (8,192) are unchanged. This choice departs from the historical model benchmark's
     pre-registered eligibility rule, which selected Qwen3.8-27B on offline
     recommendation quality (top-1 productivity 0.88 against 0.72, AUC 0.80
     against 0.69). The 9B was adopted for the campaign's computational budget,
@@ -227,10 +229,26 @@ Experimental packages (``package_spec``):
 * ``P3``: P2, plus the entropy reference, the advice-ignored diagnostic, B's
   trust sensitivity and unrestricted B and D.
 
-One PPO update consumes 1,024 transitions (4 environments × 256 steps). With 4
-epochs of 64-step sequences in minibatches of 8, that is 8 optimizer steps per
-update. So 4,096, 8,192, 16,384 and 32,768 continuation steps give 4, 8, 16 and
-32 updates, and 32, 64, 128 and 256 optimizer steps.
+One PPO update consumes 1,024 transitions (4 environments × 256 steps).
+Pretraining keeps the template schedule: 4 epochs of 64-step sequences in
+minibatches of 8 (8 optimizer steps per update) with the learning rate decaying
+linearly to 0.
+
+Both continuations of a replicate (independent and assisted) use the same frozen
+schedule, B1/F1 (``CONTINUATION_PPO_SCHEDULE``, decided 2026-12-24):
+
+* 4,096 transitions in 4 updates;
+* 4 epochs over minibatches of 4 sequences × 64 steps, which gives 4 minibatches
+  per epoch, 16 optimizer steps per update and 64 in total;
+* a constant learning rate of 3e-4, so the last update still learns at full
+  rate;
+* sample reuse 4.
+
+The schedule has no per-component learning rates and no extra losses, and
+gradient clipping is unchanged. :func:`marla.campaign.job_configs.training_config`
+applies it to continuation jobs only. It verifies the result against the frozen
+schedule and records it in ``experiment.labels`` (``ppo_schedule``,
+``ppo_optimizer_steps``, ``ppo_minibatch_sequences``, ``ppo_scheduler``).
 
 :mod:`marla.campaign.job_configs` turns planned jobs into configs and evaluation
 specs. :mod:`marla.campaign.seed_capacity` checks the frozen training seed lists

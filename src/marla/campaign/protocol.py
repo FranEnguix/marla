@@ -51,6 +51,31 @@ PLAN_MAKER_REVISION = "c202236235762e1c871ad0ccb60c8ee5ba337b9a"
 # configurations only -- the general StaticKVCacheConfig default stays 8,192.
 PLAN_MAKER_STATIC_KV_CACHE_LEN = 12288
 
+# Matched PPO schedule of BOTH continuations (independent and assisted) of every
+# replicate (2026-12-24 decision B1/F1, research/ijcai/cache_and_ppo_optimization_audit):
+# 4,096 transitions in 4 rollouts of 1,024 (4 envs x 256 steps), 4 epochs over
+# each rollout in minibatches of 4 sequences x 64 steps -> 4 minibatches per
+# epoch, 16 optimizer steps per update, 64 in total, at the constant learning
+# rate 3e-4 (sample reuse 4). Pretraining keeps the template's own schedule
+# (minibatch_sequences 8, linear decay to 0). No per-component learning rates,
+# no new losses, gradient clipping unchanged.
+CONTINUATION_PPO_SCHEDULE = {
+    "total_environment_steps": 4096,
+    "steps_per_env": 256,
+    "num_envs": 4,
+    "transitions_per_rollout": 1024,
+    "updates": 4,
+    "epochs": 4,
+    "sequence_length": 64,
+    "minibatch_sequences": 4,
+    "minibatches_per_epoch": 4,
+    "optimizer_steps_per_update": 16,
+    "optimizer_steps": 64,
+    "learning_rate": 3e-4,
+    "scheduler": "constant",
+    "sample_reuse": 4,
+}
+
 RESEARCH_QUESTIONS = {
     "RQ1": "How does LLM assistance during training and inference affect the performance and autonomy of "
            "reinforcement learning agents in partially observable environments?",
@@ -120,6 +145,7 @@ DESIGN_DECISIONS = {
     "condition_B_probability": "p_B,d = min(1, B / C_hat_d), C_hat_d on independent baseline validation trajectories",
     "finish_reward": "+5 / -2 - 3 M/N",
     "consultation_cost": 0.10,
+    "continuation_ppo_schedule": "B1/F1: 4 updates x 4 epochs x 4 minibatches = 64 optimizer steps, constant LR 3e-4",
 }
 
 
@@ -207,7 +233,7 @@ class DecisionRegistry:
         "resource_sensitivity_levels_gpu_seconds": PENDING,
         "safety_ceiling_hours_per_evaluation_job": PENDING,
         "pretraining_steps": PENDING,
-        "continuation_steps": PENDING,
+        "continuation_steps": CONTINUATION_PPO_SCHEDULE["total_environment_steps"],  # decided 2026-12-24
         "replicates": PENDING,
         "test_episodes": PENDING,
         "validation_episodes": PENDING,

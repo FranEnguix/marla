@@ -7,6 +7,11 @@
   the replicate's seed, and -- for continuations -- the parent checkpoint as
   ``warm_start`` with ``start_after_warm_start`` so both continuations start
   on the same unused seed region after their parent.
+* Continuation jobs (``independent`` and ``assisted``) additionally get the
+  frozen matched PPO schedule (:data:`marla.campaign.protocol.CONTINUATION_PPO_SCHEDULE`:
+  minibatch_sequences 4 and a constant learning rate, i.e. 64 optimizer
+  steps over 4,096 transitions); pretraining keeps the template's schedule.
+  The effective schedule is recorded in ``experiment.labels``.
 * Evaluation jobs become JSON evaluation specs: the checkpoint run directory,
   the condition's :class:`~marla.evaluation.overrides.EvaluationOverrides`
   fields (or the names of the pending decisions that still block them), the
@@ -27,9 +32,10 @@ from pathlib import Path, PurePosixPath
 import yaml
 
 from marla.campaign.planner import Job
-from marla.campaign.protocol import CONDITION_B_TRUST, CONDITIONS
+from marla.campaign.protocol import CONDITION_B_TRUST, CONDITIONS, CONTINUATION_PPO_SCHEDULE
 
-JOB_CONFIG_VERSION = "ijcai-job-config-v2"
+# v3 (2026-12-24): continuation PPO schedule B1/F1, PPO schedule labels.
+JOB_CONFIG_VERSION = "ijcai-job-config-v3"
 PENDING_B_PROBABILITY = "PENDING(condition_b_calibration: p_B,d = min(1, B / C_hat_d))"
 
 
@@ -66,6 +72,50 @@ def _seed_list_sha256(family: str, split: str) -> str:
     return file_sha256(benchmark_resource_path(f"{family}_{split}.csv"))
 
 
+def ppo_optimization_schedule(cfg: dict) -> dict:
+    """Updates / minibatches / optimizer steps a training config performs
+    (complete rollouts only: ``total_environment_steps`` must be a multiple of
+    the rollout size, and each rollout a multiple of one minibatch, exactly as
+    :func:`marla.learning.ppo.partition_minibatches` groups real transitions)."""
+    ppo = cfg["policy"]["ppo"]
+    sequence_length = int(cfg["policy"]["recurrent"]["sequence_length"])
+    rollout = int(ppo["steps_per_env"]) * int(ppo["num_envs"])
+    total = int(ppo["total_environment_steps"])
+    minibatch = int(ppo["minibatch_sequences"]) * sequence_length
+    if total % rollout or rollout % minibatch:
+        raise ValueError(f"{total} steps / rollout {rollout} / minibatch {minibatch} transitions do not divide evenly")
+    updates, per_epoch, epochs = total // rollout, rollout // minibatch, int(ppo["epochs"])
+    scheduler = ppo.get("optimizer", {}).get("scheduler", {}) or {}
+    return {
+        "total_environment_steps": total, "steps_per_env": int(ppo["steps_per_env"]), "num_envs": int(ppo["num_envs"]),
+        "transitions_per_rollout": rollout, "updates": updates, "epochs": epochs,
+        "sequence_length": sequence_length, "minibatch_sequences": int(ppo["minibatch_sequences"]),
+        "minibatches_per_epoch": per_epoch, "optimizer_steps_per_update": per_epoch * epochs,
+        "optimizer_steps": updates * per_epoch * epochs,
+        "learning_rate": float(ppo["optimizer"]["learning_rate"]), "scheduler": scheduler.get("type", "constant"),
+        "sample_reuse": epochs,
+    }
+
+
+_BUDGET_DEPENDENT_KEYS = frozenset({"total_environment_steps", "updates", "optimizer_steps"})
+
+
+def apply_continuation_ppo_schedule(cfg: dict) -> None:
+    """Set the frozen continuation PPO schedule on a continuation config in place
+    and verify the result (raises if the template's other PPO settings drifted)."""
+    ppo = cfg["policy"]["ppo"]
+    ppo["minibatch_sequences"] = CONTINUATION_PPO_SCHEDULE["minibatch_sequences"]
+    ppo["optimizer"]["scheduler"] = {"type": CONTINUATION_PPO_SCHEDULE["scheduler"]}
+    effective = ppo_optimization_schedule(cfg)
+    # The per-rollout structure is frozen for any budget; the totals (updates,
+    # optimizer steps) follow total_environment_steps, whose frozen value
+    # (4,096) the campaign validation checks (marla.campaign.planner).
+    diff = {k: (effective.get(k), v) for k, v in CONTINUATION_PPO_SCHEDULE.items()
+            if k not in _BUDGET_DEPENDENT_KEYS and effective.get(k) != v}
+    if diff:
+        raise ValueError(f"continuation PPO schedule differs from the frozen B1/F1 schedule (effective, frozen): {diff}")
+
+
 def run_directory(output_directory: str, campaign: str, job: Job) -> str:
     """``<output_directory>/<experiment name>/<run id>`` of a training job."""
     return str(PurePosixPath(output_directory) / f"ijcai_{campaign}" / job.job_id)
@@ -100,6 +150,15 @@ def training_config(job: Job, template: dict, registry: dict, campaign: str, con
         "start_after_warm_start": job.kind != "pretrain",
     }
     cfg["policy"]["ppo"]["total_environment_steps"] = int(job.steps)
+    if job.kind != "pretrain":
+        apply_continuation_ppo_schedule(cfg)
+    schedule = ppo_optimization_schedule(cfg)
+    cfg["experiment"]["labels"].update({
+        "ppo_schedule": "continuation_b1f1" if job.kind != "pretrain" else "template",
+        "ppo_optimizer_steps": str(schedule["optimizer_steps"]),
+        "ppo_minibatch_sequences": str(schedule["minibatch_sequences"]),
+        "ppo_scheduler": schedule["scheduler"],
+    })
     cfg.setdefault("metrics", {})["output_directory"] = output_directory
     cfg["metrics"]["eval_episodes"] = 0
     if job.kind == "pretrain":
