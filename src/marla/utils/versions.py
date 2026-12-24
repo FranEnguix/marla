@@ -83,10 +83,16 @@ def code_provenance() -> dict[str, object]:
     the checkout do not count)."""
     source = source_directory()
     status = _git(["status", "--porcelain", "--untracked-files=no"], source)
+    git_dir = _git(["rev-parse", "--absolute-git-dir"], source)
+    common_dir = _git(["rev-parse", "--path-format=absolute", "--git-common-dir"], source)
     return {
         "source_path": str(source),
         "repository_root": _git(["rev-parse", "--show-toplevel"], source),
         "git_commit": git_commit(),
+        "git_branch": _git(["rev-parse", "--abbrev-ref", "HEAD"], source),
         "git_dirty": None if status is None else bool(status),
+        # A linked worktree (git worktree add) has its own git dir under the
+        # main repository's common dir.
+        "git_linked_worktree": None if git_dir is None or common_dir is None else git_dir != common_dir,
         "launch_directory_git_commit": launch_directory_git_commit(),
     }

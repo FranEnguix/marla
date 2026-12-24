@@ -172,6 +172,17 @@ async def _build_and_run(
             flush=True,
         )
 
+    if run_dir is not None:
+        from marla.campaign.provenance import is_campaign_config, training_provenance
+
+        if is_campaign_config(config):
+            # IJCAI campaign job: executing code, job, benchmark, model/cache,
+            # effective PPO schedule and parent checkpoint (marla.campaign.provenance).
+            (Path(run_dir) / "ijcai_provenance.json").write_text(
+                json.dumps(training_provenance(config, config_dir=config_dir), indent=2, default=str),
+                encoding="utf-8",
+            )
+
     # One independent NasimEmuAdapter per environment stream (spec: the
     # 2048-transition, 4-independent-environment-stream ablation) --
     # num_envs=1 (every existing config) builds exactly one, matching

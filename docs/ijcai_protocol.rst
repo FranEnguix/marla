@@ -187,6 +187,35 @@ D. None of them trains anything. Each changes one factor:
 into :class:`~marla.evaluation.overrides.EvaluationOverrides`. It refuses
 pending fields and unknown keys.
 
+Execution provenance
+--------------------
+
+Every IJCAI training job writes ``ijcai_provenance.json`` in its run directory
+(:func:`marla.campaign.provenance.training_provenance`). Every evaluation run
+written by :mod:`marla.campaign.executor` carries the same block in
+``eval_meta.json``. The block records:
+
+* the executing code: the commit of the checkout the imported ``marla`` comes
+  from (also when launched from another directory), its branch, whether it is a
+  linked worktree, and its dirty flag;
+* the research protocol version and the job (campaign, id, kind, difficulty,
+  replicate);
+* the config hash and the benchmark identity (SHA-256 of ``benchmark.yaml``,
+  the scenario files and every seed list, plus a combined digest);
+* the configured seed collection;
+* the Plan Maker model, its tokenizer revision and the static KV-cache
+  capacity;
+* for training: the effective PPO schedule and the parent checkpoint (path and
+  SHA-256);
+* for evaluation: the source checkpoint's SHA-256, the overrides, the
+  allowance and the condition B calibration artifact (path, SHA-256, Ĉ and
+  probability).
+
+Physical and logical consultation costs, the cache path and the fallback rate
+are summarised from ``decisions.csv`` (``consultation_resources``). The
+executor refuses to run unless ``MARLA_CAMPAIGN_EXECUTION_AUTHORIZED`` names
+the spec's campaign, and nothing in MARLA calls it.
+
 Frozen seed collections
 -----------------------
 
