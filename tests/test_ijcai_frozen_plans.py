@@ -1,4 +1,4 @@
-"""Frozen P1+-03 (primary) and P1+-02 / P1+-01 (fallbacks): structure, budgets, cells,
+"""Frozen campaigns -- ijcai-v3 P1+-03 / P1+-02 / P1+-01 (historical) and ijcai-v4 Reduced-3 / -4 / -5: structure, budgets, cells,
 calibration dependencies, LLM-free validation, nested test prefixes -- planning only."""
 
 from __future__ import annotations
@@ -25,11 +25,18 @@ def test_frozen_plans_validate(name):
 
 
 def test_frozen_campaign_parameters():
+    from marla.campaign.planner import V3_CAMPAIGNS, campaign_protocol_version
+
     for name, test in FROZEN_CAMPAIGNS.items():
         s = frozen_campaign_spec(name)
         assert (s.replicates, s.continuation_steps, s.test_episodes, s.package) == (3, 4096, test, "P1+")
         assert s.pretraining_steps == 65536 and s.validation_episodes == 50
-        assert s.difficulties == ("easy", "medium", "hard", "very_hard")
+        if name in V3_CAMPAIGNS:  # historical ijcai-v3 campaigns keep all four families
+            assert campaign_protocol_version(name) == "ijcai-v3"
+            assert s.difficulties == ("easy", "medium", "hard", "very_hard")
+        else:
+            assert campaign_protocol_version(name) == "ijcai-v4"
+            assert s.difficulties == ("medium", "hard", "very_hard")
 
 
 def test_primary_plan_job_counts_and_cells():

@@ -94,7 +94,7 @@ def _read_csv(path: Path) -> list[dict]:
 
 @campaign_app.command("calibrate")
 def calibrate(
-    campaign: str = typer.Argument(..., help="Frozen campaign name (P1+-03, P1+-02, P1+-01)."),
+    campaign: str = typer.Argument(..., help="Frozen campaign name (Reduced-3, Reduced-4, Reduced-5; historical v3: P1+-03, P1+-02, P1+-01)."),
     difficulty: str = typer.Argument(...),
     launch_dir: Path = typer.Option(..., "--launch-dir", exists=True, file_okay=False),
 ) -> None:

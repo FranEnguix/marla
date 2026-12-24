@@ -465,25 +465,51 @@ def validate_plan(jobs: list[Job]) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# Frozen IJCAI campaigns (2026-12-24): P1+-03 primary, P1+-02 / P1+-01 fallbacks
+# Frozen IJCAI campaigns
+#
+# ijcai-v4 (2026-12-24 protocol amendment, active): Reduced-3 primary,
+# Reduced-4 / Reduced-5 fallbacks -- Medium, Hard, Very Hard.
+# ijcai-v3 (historical, kept reproducible): P1+-03 primary, P1+-02 / P1+-01
+# fallbacks -- all four families.
 # ---------------------------------------------------------------------------
 
 FROZEN_PRETRAINING_STEPS = 65536      # existing pretraining budget, unchanged
 FROZEN_VALIDATION_EPISODES = 50       # existing validation protocol, unchanged
-FROZEN_CAMPAIGNS = {"P1+-03": 50, "P1+-02": 40, "P1+-01": 20}  # test episodes per condition and replicate
-PRIMARY_CAMPAIGN = "P1+-03"
-EVALUATION_CELLS_PER_REPLICATE = 22   # 4 difficulties x 4 conditions + 3 controls x 2 difficulties
+# test episodes per condition and replicate
+V3_CAMPAIGNS = {"P1+-03": 50, "P1+-02": 40, "P1+-01": 20}
+V4_CAMPAIGNS = {"Reduced-3": 40, "Reduced-4": 30, "Reduced-5": 20}
+FROZEN_CAMPAIGNS = {**V3_CAMPAIGNS, **V4_CAMPAIGNS}
+CAMPAIGN_PROTOCOL_VERSION = {**{n: "ijcai-v3" for n in V3_CAMPAIGNS}, **{n: "ijcai-v4" for n in V4_CAMPAIGNS}}
+ACTIVE_CAMPAIGNS = tuple(V4_CAMPAIGNS)          # primary first, then the fallbacks in order
+HISTORICAL_CAMPAIGNS = tuple(V3_CAMPAIGNS)
+PRIMARY_CAMPAIGN = "Reduced-3"
+V3_PRIMARY_CAMPAIGN = "P1+-03"
+# test evaluation cells per replicate: difficulties x 4 conditions + 3 controls x 2 difficulties
+CELLS_PER_REPLICATE = {"ijcai-v3": 22, "ijcai-v4": 18}
+EVALUATION_CELLS_PER_REPLICATE = CELLS_PER_REPLICATE["ijcai-v3"]   # historical name (v3 campaigns)
+
+
+def campaign_protocol_version(name: str | None) -> str:
+    """The research-protocol version a frozen campaign belongs to (the current version otherwise)."""
+    return CAMPAIGN_PROTOCOL_VERSION.get(name or "", IJCAI_RESEARCH_CONFIG_VERSION)
+
+
+def evaluation_cells_per_replicate(name: str) -> int:
+    return CELLS_PER_REPLICATE[campaign_protocol_version(name)]
 
 
 def frozen_campaign_spec(name: str) -> CampaignSpec:
-    """The frozen spec of P1+-03 / P1+-02 / P1+-01 (3 replicates, 4,096 continuation steps)."""
-    from marla.campaign.protocol import CONTINUATION_PPO_SCHEDULE
+    """The frozen spec of a v4 (Reduced-3/-4/-5) or v3 (P1+-03/-02/-01) campaign:
+    3 replicates, 4,096 continuation steps, P1+ controls on Medium and Hard; the
+    families are those of the campaign's protocol version."""
+    from marla.campaign.protocol import CONTINUATION_PPO_SCHEDULE, PROTOCOL_DIFFICULTIES
 
     if name not in FROZEN_CAMPAIGNS:
         raise ValueError(f"unknown frozen campaign {name!r} (known: {sorted(FROZEN_CAMPAIGNS)})")
     return package_spec("P1+", name=name, replicates=3, test_episodes=FROZEN_CAMPAIGNS[name],
                         validation_episodes=FROZEN_VALIDATION_EPISODES, pretraining_steps=FROZEN_PRETRAINING_STEPS,
-                        continuation_steps=CONTINUATION_PPO_SCHEDULE["total_environment_steps"])
+                        continuation_steps=CONTINUATION_PPO_SCHEDULE["total_environment_steps"],
+                        difficulties=PROTOCOL_DIFFICULTIES[campaign_protocol_version(name)])
 
 
 def validate_frozen_plan(jobs: list[Job], name: str) -> list[str]:
@@ -523,10 +549,11 @@ def validate_frozen_plan(jobs: list[Job], name: str) -> list[str]:
                 problems.append(f"{j.job_id}: {j.episodes} test episodes != {spec.test_episodes}")
         if j.kind == "evaluation" and j.split == "validation" and j.episodes != spec.validation_episodes:
             problems.append(f"{j.job_id}: {j.episodes} validation episodes != {spec.validation_episodes}")
+    expected_cells = evaluation_cells_per_replicate(name)
     for r in range(spec.replicates):
         n = len(test_cells.get(r, []))
-        if n != EVALUATION_CELLS_PER_REPLICATE:
-            problems.append(f"replicate {r}: {n} test evaluation cells != {EVALUATION_CELLS_PER_REPLICATE}")
+        if n != expected_cells:
+            problems.append(f"replicate {r}: {n} test evaluation cells != {expected_cells}")
     return problems
 
 
@@ -606,5 +633,6 @@ def validate_fallback_nesting(primary: list[Job], fallback: list[Job]) -> list[s
     return problems
 
 
-def protocol_identity() -> dict:
-    return {"planner_version": PLANNER_VERSION, "research_config_version": IJCAI_RESEARCH_CONFIG_VERSION}
+def protocol_identity(campaign: str | None = None) -> dict:
+    """Planner and research-protocol version; for a frozen campaign, the version it belongs to."""
+    return {"planner_version": PLANNER_VERSION, "research_config_version": campaign_protocol_version(campaign)}

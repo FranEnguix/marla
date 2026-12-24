@@ -28,11 +28,18 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from marla.campaign.protocol import IJCAI_RESEARCH_CONFIG_VERSION
 from marla.utils.versions import code_provenance
 
 PROVENANCE_VERSION = "ijcai-provenance-v1"
 JOB_LABELS = ("campaign", "job_id", "job_kind", "difficulty", "replicate", "job_config_version")
+
+
+def research_config_version(campaign: str | None) -> str:
+    """The protocol version of the campaign a job belongs to (``ijcai-v3`` for P1+-0X,
+    ``ijcai-v4`` for Reduced-X, the current version otherwise)."""
+    from marla.campaign.planner import campaign_protocol_version
+
+    return campaign_protocol_version(campaign)
 
 
 def file_sha256(path: str | Path) -> str | None:
@@ -118,7 +125,7 @@ def training_provenance(config, config_dir: str | Path | None = None) -> dict:
     sc = config.environment.seed_collection
     return {
         "version": PROVENANCE_VERSION,
-        "research_config_version": IJCAI_RESEARCH_CONFIG_VERSION,
+        "research_config_version": research_config_version(job.get("campaign")),
         "job": job,
         "code": code_provenance(),
         "config_hash": config_hash(config),
@@ -151,7 +158,7 @@ def evaluation_provenance(spec: dict, *, checkpoint_path: str | Path, source_con
     pm_source = advisor_config if advisor_config is not None else source_config
     return {
         "version": PROVENANCE_VERSION,
-        "research_config_version": IJCAI_RESEARCH_CONFIG_VERSION,
+        "research_config_version": research_config_version(spec.get("campaign")),
         "job": {"campaign": spec.get("campaign"), "job_id": spec.get("job_id"), "job_kind": "evaluation",
                 "experiment": spec.get("experiment"), "condition": spec.get("condition"),
                 "difficulty": spec.get("difficulty"), "replicate": spec.get("replicate"),

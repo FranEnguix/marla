@@ -39,7 +39,15 @@ from marla.evaluation.overrides import EvaluationOverrides
 # v3 (2026-12-24, final preparation): 12,288-token static KV cache, matched
 # constant-rate continuation PPO schedule (B1/F1), frozen 90 GPU-s allowance,
 # request-size-latency calibration of B, early control = until budget exhausted.
-IJCAI_RESEARCH_CONFIG_VERSION = "ijcai-v3"
+# v4 (2026-12-24, protocol amendment, Reduced 3): the scientific campaign is
+# restricted to Medium, Hard and Very Hard (ACTIVE_DIFFICULTIES) with 40 test
+# episodes per cell, for computational and deadline reasons only (no campaign
+# outcome existed). Everything else -- conditions, comparisons, controls,
+# architecture, model, cache, PPO schedule, allowance, calibration -- is the v3
+# protocol unchanged. The v3 campaigns stay reproducible under their own
+# version (marla.campaign.planner.campaign_protocol_version).
+IJCAI_RESEARCH_CONFIG_VERSION = "ijcai-v4"
+PREVIOUS_RESEARCH_CONFIG_VERSIONS = ("ijcai-v2", "ijcai-v3")
 LN2 = math.log(2.0)
 CONDITION_B_TRUST = 0.5
 # Principal Plan Maker of the IJCAI campaign (2026-12-23 decision; departs from
@@ -100,7 +108,17 @@ RESEARCH_QUESTIONS = {
            "reinforcement learning?",
 }
 
+# The four certified benchmark families (src/marla/scenarios/benchmark). Their
+# order also derives the per-difficulty experiment seeds of the planner, so it
+# never changes.
 DIFFICULTIES = ("easy", "medium", "hard", "very_hard")
+# Families of each protocol's scientific campaign. ijcai-v4 drops Easy for
+# computational reasons; Easy stays a certified historical/diagnostic family.
+PROTOCOL_DIFFICULTIES = {
+    "ijcai-v3": DIFFICULTIES,
+    "ijcai-v4": ("medium", "hard", "very_hard"),
+}
+ACTIVE_DIFFICULTIES = PROTOCOL_DIFFICULTIES[IJCAI_RESEARCH_CONFIG_VERSION]
 
 
 @dataclass(frozen=True)
@@ -345,6 +363,9 @@ CONTROLS = {
 def protocol_summary() -> dict:
     return {
         "version": IJCAI_RESEARCH_CONFIG_VERSION,
+        "previous_versions": list(PREVIOUS_RESEARCH_CONFIG_VERSIONS),
+        "difficulties": list(ACTIVE_DIFFICULTIES),
+        "benchmark_families": list(DIFFICULTIES),
         "research_questions": RESEARCH_QUESTIONS,
         "conditions": {k: asdict(v) for k, v in CONDITIONS.items()},
         "comparisons": [

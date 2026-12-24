@@ -282,7 +282,7 @@ def test_condition_b_requires_environment_reward_semantics(tmp_path):
 # --- configuration ------------------------------------------------------------------------
 
 def test_ijcai_templates_select_the_pinned_9b_plan_maker():
-    assert IJCAI_RESEARCH_CONFIG_VERSION == "ijcai-v3"
+    assert IJCAI_RESEARCH_CONFIG_VERSION == "ijcai-v4"
     assisted = load_config(syn.ASSISTED)
     assert check_research_config(assisted) == [] and check_research_config(load_config(syn.INDEPENDENT)) == []
     model = next(a.model for a in assisted.agents if a.role == "plan_maker")
