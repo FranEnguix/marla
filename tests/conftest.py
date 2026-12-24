@@ -1,10 +1,71 @@
 import copy
+import os
 from pathlib import Path
 
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES_DIR = REPO_ROOT / "examples"
+
+# ---------------------------------------------------------------------------
+# Historical-artifact guard (2026-12-23 isolation defect: two preflight tests
+# and one CLI test ran from the repository root and overwrote config.yaml and
+# metadata.json of historical smoke runs under runs/). Every file under the
+# repository's runs/ and research/ is fingerprinted (mtime_ns, size) when the
+# session starts and checked when it ends; any created, modified or deleted
+# file fails the session. Directories that a deliberately running background
+# job writes to can be excluded with MARLA_TEST_ARTIFACT_GUARD_IGNORE
+# (os.pathsep-separated, relative to the repository root).
+# ---------------------------------------------------------------------------
+GUARDED_ARTIFACT_DIRS = ("runs", "research")
+
+
+def _artifact_snapshot(root: Path = REPO_ROOT) -> dict[str, tuple[int, int]]:
+    ignore = [p.strip("/") for p in os.environ.get("MARLA_TEST_ARTIFACT_GUARD_IGNORE", "").split(os.pathsep) if p]
+    out: dict[str, tuple[int, int]] = {}
+    for top in GUARDED_ARTIFACT_DIRS:
+        base = root / top
+        if not base.is_dir():
+            continue
+        for dirpath, _dirnames, filenames in os.walk(base):
+            for name in filenames:
+                path = Path(dirpath) / name
+                rel = path.relative_to(root).as_posix()
+                if any(rel == p or rel.startswith(p + "/") for p in ignore):
+                    continue
+                try:
+                    st = path.stat()
+                except FileNotFoundError:
+                    continue
+                out[rel] = (st.st_mtime_ns, st.st_size)
+    return out
+
+
+def artifact_changes(before: dict, after: dict) -> list[str]:
+    changes = [f"created {p}" for p in sorted(after.keys() - before.keys())]
+    changes += [f"deleted {p}" for p in sorted(before.keys() - after.keys())]
+    changes += [f"modified {p}" for p in sorted(before.keys() & after.keys()) if before[p] != after[p]]
+    return changes
+
+
+def pytest_sessionstart(session):
+    session.config._marla_artifact_snapshot = _artifact_snapshot()
+
+
+def pytest_sessionfinish(session, exitstatus):
+    before = getattr(session.config, "_marla_artifact_snapshot", None)
+    if before is None or hasattr(session.config, "workerinput"):
+        return
+    changes = artifact_changes(before, _artifact_snapshot())
+    if changes:
+        reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+        lines = ["", "HISTORICAL ARTIFACT GUARD: the test session changed files under runs/ or research/:",
+                 *[f"  {c}" for c in changes[:50]]]
+        if reporter is not None:
+            reporter.write_line("\n".join(lines), red=True)
+        else:  # pragma: no cover
+            print("\n".join(lines))
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 @pytest.fixture

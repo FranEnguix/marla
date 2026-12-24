@@ -41,7 +41,7 @@ def test_validate_missing_file_fails(tmp_path):
     assert result.exit_code == 1
 
 
-def test_run_assisted_local_fails_cleanly_without_password_env(assisted_config_path, monkeypatch):
+def test_run_assisted_local_fails_cleanly_without_password_env(assisted_config_path, monkeypatch, tmp_path):
     # Assisted local execution is real as of Milestones 6-9 (Gatekeeper +
     # Plan Maker agents); a real end-to-end run is covered by
     # subprocess-isolated integration tests instead, since SPADE's Container
@@ -71,6 +71,9 @@ def test_run_assisted_local_fails_cleanly_without_password_env(assisted_config_p
     )
     for var in ("MARLA_RL_ORCHESTRATOR_PASSWORD", "MARLA_GATEKEEPER_PASSWORD", "MARLA_PLAN_MAKER_1_PASSWORD"):
         monkeypatch.delenv(var, raising=False)
+    # The run directory is written before the password check: keep it out of the
+    # repository's historical runs/ppo_plan_maker/ppo-plan-maker-seed-42.
+    monkeypatch.chdir(tmp_path)
 
     result = runner.invoke(app, ["run", str(assisted_config_path)])
     assert result.exit_code == 1

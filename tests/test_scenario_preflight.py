@@ -87,6 +87,10 @@ def test_preflight_success_proceeds_to_agent_startup(tmp_path, monkeypatch):
     """
     config_path = _write_config(tmp_path, SOLVABLE_SCENARIO, "preflight-pass-local")
     monkeypatch.setenv("MARLA_RL_ORCHESTRATOR_PASSWORD", "testpass")
+    # A passing preflight writes the run directory (config.yaml, metadata.json)
+    # under the config's relative output directory: keep it inside tmp_path,
+    # never the repository's historical runs/ (2026-12-23 isolation defect).
+    monkeypatch.chdir(tmp_path)
 
     called = []
 
@@ -110,6 +114,7 @@ def test_preflight_output_is_quiet_on_success(tmp_path, monkeypatch):
     section 25) -- not the full diagnostic report."""
     config_path = _write_config(tmp_path, SOLVABLE_SCENARIO, "preflight-quiet")
     monkeypatch.setenv("MARLA_RL_ORCHESTRATOR_PASSWORD", "testpass")
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("marla.runtime.local.run_local", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("stop")))
 
     result = runner.invoke(app, ["run", str(config_path)])
@@ -131,3 +136,22 @@ def test_preflight_rejects_a_vacuous_objective_without_starting_agents(tmp_path,
     assert called == []
     assert "no sensitive targets on any realization" in result.output
     assert not (tmp_path / "runs").exists()
+
+
+def test_passing_preflight_writes_its_run_directory_only_under_the_working_directory(tmp_path, monkeypatch):
+    """Regression (2026-12-23): the passing-preflight tests used to run from the
+    repository root and overwrote config.yaml/metadata.json of historical
+    smoke runs in runs/ppo_baseline/. The run directory must appear under the
+    test's working directory, and the repository's runs/ must be untouched."""
+    run_id = "preflight-isolation-regression"
+    config_path = _write_config(tmp_path, SOLVABLE_SCENARIO, run_id)
+    monkeypatch.setenv("MARLA_RL_ORCHESTRATOR_PASSWORD", "testpass")
+    monkeypatch.chdir(tmp_path)
+    repo_run_dir = REPO_ROOT / "runs" / "ppo_baseline" / run_id
+    assert not repo_run_dir.exists()
+    monkeypatch.setattr("marla.runtime.local.run_local", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("stop")))
+
+    runner.invoke(app, ["run", str(config_path)])
+
+    assert (tmp_path / "runs" / "ppo_baseline" / run_id / "config.yaml").exists()
+    assert not repo_run_dir.exists()
