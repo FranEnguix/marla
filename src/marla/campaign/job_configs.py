@@ -38,6 +38,7 @@ from marla.campaign.protocol import (
     CONDITIONS,
     CONTINUATION_PPO_SCHEDULE,
     RESOURCE_ALLOWANCE_GPU_SECONDS_PER_EPISODE,
+    TRAINING_SEED_EXHAUSTION_POLICY,
 )
 
 # v3 (2026-12-24): continuation PPO schedule B1/F1, PPO schedule labels.
@@ -152,7 +153,7 @@ def training_config(job: Job, template: dict, registry: dict, campaign: str, con
         "streams": [int(job.seeds["train_stream"])],
         "start_index": 0,
         "assignment": "interleaved",
-        "on_exhaustion": "error",
+        "on_exhaustion": TRAINING_SEED_EXHAUSTION_POLICY,
         "start_after_warm_start": job.kind != "pretrain",
     }
     cfg["policy"]["ppo"]["total_environment_steps"] = int(job.steps)

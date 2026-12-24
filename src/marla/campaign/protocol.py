@@ -36,7 +36,10 @@ from marla.evaluation.overrides import EvaluationOverrides
 # (policy.recurrent.previous_reward_input: environment); condition B is
 # calibrated as p_B,d = min(1, B / C_hat_d) on independent baseline validation
 # trajectories (marla.campaign.calibration); the Plan Maker is Qwen3.5-9B.
-IJCAI_RESEARCH_CONFIG_VERSION = "ijcai-v2"
+# v3 (2026-12-24, final preparation): 12,288-token static KV cache, matched
+# constant-rate continuation PPO schedule (B1/F1), frozen 90 GPU-s allowance,
+# request-size-latency calibration of B, early control = until budget exhausted.
+IJCAI_RESEARCH_CONFIG_VERSION = "ijcai-v3"
 LN2 = math.log(2.0)
 CONDITION_B_TRUST = 0.5
 # Principal Plan Maker of the IJCAI campaign (2026-12-23 decision; departs from
@@ -50,6 +53,10 @@ PLAN_MAKER_REVISION = "c202236235762e1c871ad0ccb60c8ee5ba337b9a"
 # about 85+ candidates fell back to the ~5x slower dynamic cache). IJCAI
 # configurations only -- the general StaticKVCacheConfig default stays 8,192.
 PLAN_MAKER_STATIC_KV_CACHE_LEN = 12288
+
+# Training seed streams are finite and certified; a stream running out stops the
+# job with an error (no silent recycling, no fallback to unrestricted seeds).
+TRAINING_SEED_EXHAUSTION_POLICY = "error"
 
 # Matched PPO schedule of BOTH continuations (independent and assisted) of every
 # replicate (2026-12-24 decision B1/F1, research/ijcai/cache_and_ppo_optimization_audit):
@@ -250,10 +257,10 @@ class DecisionRegistry:
         "test_episodes": PENDING,
         "validation_episodes": PENDING,
         "greedy_threshold_grid": PENDING,
-        # Training seed pools hold 200 certified realizations per stream; budgets
-        # above that need either extension (new certification run) or an
-        # explicit decision to cycle (on_exhaustion: cycle).
-        "training_seed_exhaustion_policy": PENDING,
+        # Decided 2026-12-24: training streams 0-2 of every family were extended
+        # to the conservative P1+ requirement (marla scenario benchmark-seeds
+        # --extend-train), so exhaustion is an error -- never silent recycling.
+        "training_seed_exhaustion_policy": TRAINING_SEED_EXHAUSTION_POLICY,
         # Decided 2026-12-24 (8,192 overflowed for large consulted subnets).
         "static_kv_cache_max_len": PLAN_MAKER_STATIC_KV_CACHE_LEN,
     })

@@ -50,7 +50,7 @@ A and B evaluate the same independently trained checkpoint, and C and D the
 same assisted checkpoint. Both continuations of a replicate are warm-started
 from the same pretrained parent. Evaluation never updates parameters.
 
-Research configuration (``ijcai-v2``)
+Research configuration (``ijcai-v3``)
 -------------------------------------
 
 ``examples/ijcai/independent.yaml`` and ``examples/ijcai/assisted.yaml`` are
@@ -225,7 +225,12 @@ by ``marla-benchmark://<family>_<split>.csv`` or by a path, and can be pinned by
 SHA-256 and restricted to benchmark training streams. Environment streams
 interleave without overlap. A run never falls back silently to generated seeds:
 exhausting a stream is an error unless ``on_exhaustion: cycle`` is set
-explicitly. Each episode checks that the environment reproduced the recorded
+explicitly. The campaign uses ``on_exhaustion: error``
+(``TRAINING_SEED_EXHAUSTION_POLICY``). Training streams 0-2 of every family
+were extended on 2026-12-24 to the conservative P1+ requirement (easy 19,000,
+medium 9,000, hard 7,000, very hard 6,000 seeds per stream), and
+:func:`marla.campaign.planner.validate_seed_capacity` checks each frozen
+campaign against the lists before launch. Each episode checks that the environment reproduced the recorded
 realization seed. The schedule state is checkpointed so that a resumed run
 continues exactly where it stopped.
 

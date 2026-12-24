@@ -9,7 +9,7 @@
 #   - the GRU's previous-reward input r_{t-1} is the environment reward (FINISH
 #     reward included), never the consultation cost, in all four conditions
 #     (policy.recurrent.previous_reward_input: environment); the PPO objective
-#     still subtracts the 0.10 consultation cost (research config ijcai-v2);
+#     still subtracts the 0.10 consultation cost (research config ijcai-v3);
 #   - Plan Maker chronological history OFF, subnet scan status ON, subnet
 #     discouragement OFF, privileged stop supervision OFF; completion
 #     predictor, exploration-aware stop features and RL host-action history ON;

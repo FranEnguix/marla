@@ -49,6 +49,7 @@ import hashlib
 import json
 import os
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 from marla.campaign.protocol import (
     CONDITIONS,
@@ -212,8 +213,8 @@ def build_plan(spec: CampaignSpec, available_train_streams: int = 5) -> list[Job
             pre = Job(f"pretrain_{tag}", "pretrain", d, r, steps=spec.pretraining_steps, experiment="training",
                       seeds={"experiment_seed": pretrain_seed(d, r), "train_stream": r, "start_index": 0},
                       inputs={"template": "examples/ijcai/independent.yaml", "seed_collection": train_collection},
-                      outputs=[f"runs/{d}/r{r}/pretrain/checkpoint.pt"], research_questions=["RQ1", "RQ3"],
-                      pending_parameters=["training_seed_exhaustion_policy"], blockers=list(blockers))
+                      outputs=[f"runs/ijcai_{spec.name}/pretrain_{tag}/checkpoint.pt"], research_questions=["RQ1", "RQ3"],
+                      blockers=list(blockers))
             jobs.append(pre)
             cont = {}
             for kind, template, llm in (("independent", "examples/ijcai/independent.yaml", False),
@@ -223,9 +224,9 @@ def build_plan(spec: CampaignSpec, available_train_streams: int = 5) -> list[Job
                         seeds={"experiment_seed": continuation_seed(d, r), "train_stream": r,
                                "start_index": "after_warm_start"},
                         inputs={"template": template, "warm_start": pre.outputs[0], "seed_collection": train_collection},
-                        outputs=[f"runs/{d}/r{r}/{kind}/checkpoint.pt"],
+                        outputs=[f"runs/ijcai_{spec.name}/{kind}_{tag}/checkpoint.pt"],
                         research_questions=["RQ1", "RQ2", "RQ3"] if llm else ["RQ1", "RQ3"],
-                        pending_parameters=["training_seed_exhaustion_policy"], blockers=list(blockers))
+                        blockers=list(blockers))
                 jobs.append(j)
                 cont[kind] = j
             jobs.extend(_evaluation_jobs(spec, d, r, cont, blockers))
@@ -460,6 +461,148 @@ def validate_plan(jobs: list[Job]) -> list[str]:
         n = sum(1 for j in jobs if j.kind == "pretrain" and j.difficulty == d)
         if len(seeds) != n:
             problems.append(f"{d}: replicates share a pretraining seed")
+    return problems
+
+
+# ---------------------------------------------------------------------------
+# Frozen IJCAI campaigns (2026-12-24): P1+-03 primary, P1+-02 / P1+-01 fallbacks
+# ---------------------------------------------------------------------------
+
+FROZEN_PRETRAINING_STEPS = 65536      # existing pretraining budget, unchanged
+FROZEN_VALIDATION_EPISODES = 50       # existing validation protocol, unchanged
+FROZEN_CAMPAIGNS = {"P1+-03": 50, "P1+-02": 40, "P1+-01": 20}  # test episodes per condition and replicate
+PRIMARY_CAMPAIGN = "P1+-03"
+EVALUATION_CELLS_PER_REPLICATE = 22   # 4 difficulties x 4 conditions + 3 controls x 2 difficulties
+
+
+def frozen_campaign_spec(name: str) -> CampaignSpec:
+    """The frozen spec of P1+-03 / P1+-02 / P1+-01 (3 replicates, 4,096 continuation steps)."""
+    from marla.campaign.protocol import CONTINUATION_PPO_SCHEDULE
+
+    if name not in FROZEN_CAMPAIGNS:
+        raise ValueError(f"unknown frozen campaign {name!r} (known: {sorted(FROZEN_CAMPAIGNS)})")
+    return package_spec("P1+", name=name, replicates=3, test_episodes=FROZEN_CAMPAIGNS[name],
+                        validation_episodes=FROZEN_VALIDATION_EPISODES, pretraining_steps=FROZEN_PRETRAINING_STEPS,
+                        continuation_steps=CONTINUATION_PPO_SCHEDULE["total_environment_steps"])
+
+
+def validate_frozen_plan(jobs: list[Job], name: str) -> list[str]:
+    """:func:`validate_plan` plus the frozen-campaign checks: budgets, cells, LLM-free
+    validation and calibration, matched continuations, no blockers or pending values
+    other than the calibration records (measured during the campaign)."""
+    from marla.campaign.protocol import CONTINUATION_PPO_SCHEDULE
+
+    spec = frozen_campaign_spec(name)
+    problems = validate_plan(jobs)
+    by_id = {j.job_id: j for j in jobs}
+    for j in jobs:
+        if j.kind == "pretrain" and j.steps != spec.pretraining_steps:
+            problems.append(f"{j.job_id}: pretraining steps {j.steps} != {spec.pretraining_steps}")
+        if j.kind in ("independent", "assisted") and j.steps != CONTINUATION_PPO_SCHEDULE["total_environment_steps"]:
+            problems.append(f"{j.job_id}: continuation steps {j.steps} != 4096")
+        if j.blockers:
+            problems.append(f"{j.job_id}: blocked: {j.blockers}")
+        extra = set(j.pending_parameters) - {"condition_b_calibration_records"}
+        if extra:
+            problems.append(f"{j.job_id}: pending parameters {sorted(extra)}")
+        if j.kind == "calibration" and j.llm:
+            problems.append(f"{j.job_id}: the condition B calibration must not need the LLM")
+        if j.kind == "evaluation" and j.split == "validation" and j.llm:
+            problems.append(f"{j.job_id}: redundant LLM validation job")
+    for d in spec.difficulties:
+        for r in range(spec.replicates):
+            pair = [by_id[f"{k}_{d}_r{r}"] for k in ("independent", "assisted")]
+            if pair[0].depends_on != pair[1].depends_on or pair[0].steps != pair[1].steps or (
+                    pair[0].seeds != pair[1].seeds):
+                problems.append(f"{d}_r{r}: continuations differ in parent, budget or seeds")
+    test_cells: dict = {}
+    for j in jobs:
+        if j.kind == "evaluation" and j.split == "test":
+            test_cells.setdefault(j.replicate, []).append(j)
+            if j.episodes != spec.test_episodes:
+                problems.append(f"{j.job_id}: {j.episodes} test episodes != {spec.test_episodes}")
+        if j.kind == "evaluation" and j.split == "validation" and j.episodes != spec.validation_episodes:
+            problems.append(f"{j.job_id}: {j.episodes} validation episodes != {spec.validation_episodes}")
+    for r in range(spec.replicates):
+        n = len(test_cells.get(r, []))
+        if n != EVALUATION_CELLS_PER_REPLICATE:
+            problems.append(f"replicate {r}: {n} test evaluation cells != {EVALUATION_CELLS_PER_REPLICATE}")
+    return problems
+
+
+def validate_seed_capacity(name: str, seeds_dir=None, assumption: str = "conservative") -> list[str]:
+    """Every replicate's training stream must hold the seeds its pretraining and both
+    continuations consume under the ``assumption`` episode length (default: the
+    conservative one -- short episodes, the most seeds). Exhaustion is an error at run
+    time (``on_exhaustion: error``); this check makes it a planning error instead."""
+    import yaml
+
+    from marla.campaign import seed_capacity
+    from marla.scenarios import benchmark_dir
+
+    spec = frozen_campaign_spec(name)
+    root = benchmark_dir()
+    seeds = Path(seeds_dir) if seeds_dir is not None else root / "seeds"
+    registry = yaml.safe_load((root / "benchmark.yaml").read_text(encoding="utf-8"))
+    problems = []
+    for family in spec.difficulties:
+        inv = seed_capacity.inventory(seeds, family, int(registry["families"][family]["horizon"]))
+        req = seed_capacity.requirement(inv, spec.replicates, spec.pretraining_steps, spec.continuation_steps,
+                                        assumption)
+        for r in range(spec.replicates):
+            have = inv.streams.get(r, 0)
+            if have < req.per_stream_required:
+                problems.append(f"{family} stream {r}: {have} certified seeds < {req.per_stream_required} required "
+                                f"({assumption} episode length {req.episode_length:.2f})")
+        if inv.requested_seed_overlap or inv.fingerprint_duplicates:
+            problems.append(f"{family}: duplicate requested seeds or fingerprints in the training list")
+        for pair, counts in seed_capacity.cross_split_overlap(seeds, family).items():
+            if any(counts.values()):
+                problems.append(f"{family}: {pair} overlap {counts}")
+    return problems
+
+
+def _run_dir_token(jobs: list[Job]) -> str | None:
+    for j in jobs:
+        if j.kind == "pretrain" and j.outputs:
+            parts = j.outputs[0].split("/")
+            if len(parts) > 2 and parts[0] == "runs" and parts[1].startswith("ijcai_"):
+                return f"runs/{parts[1]}/"
+    return None
+
+
+def validate_fallback_nesting(primary: list[Job], fallback: list[Job]) -> list[str]:
+    """A fallback plan must be the primary plan with fewer test episodes per cell
+    (a deterministic prefix of the same frozen test list): the same jobs, the same
+    dependencies, checkpoints, seeds and controls; only test-episode counts shrink."""
+    problems = []
+    a, b = {j.job_id: j for j in primary}, {j.job_id: j for j in fallback}
+    # run directories are named after the campaign (runs/ijcai_<campaign>/...): that is the
+    # one expected path difference, so it is factored out before comparing
+    tokens = [_run_dir_token(primary), _run_dir_token(fallback)]
+
+    def _norm(job_dict: dict) -> dict:
+        text = json.dumps(job_dict, sort_keys=True)
+        for t in tokens:
+            if t:
+                text = text.replace(t, "runs/ijcai_<campaign>/")
+        return json.loads(text)
+
+    if set(a) != set(b):
+        problems.append(f"job sets differ: only primary {sorted(set(a) - set(b))[:5]}, "
+                        f"only fallback {sorted(set(b) - set(a))[:5]}")
+    for jid in sorted(set(a) & set(b)):
+        x, y = _norm(a[jid].as_dict()), _norm(b[jid].as_dict())
+        if a[jid].kind == "evaluation" and a[jid].split == "test":
+            if not (y["episodes"] or 0) <= (x["episodes"] or 0):
+                problems.append(f"{jid}: fallback evaluates more test episodes than the primary")
+            if y["seeds"].get("first_rows") != y["episodes"] or y["seeds"].get("collection") != x["seeds"].get(
+                    "collection"):
+                problems.append(f"{jid}: fallback test rows are not a prefix of the primary's frozen test list")
+            x = dict(x, episodes=None, seeds=dict(x["seeds"], first_rows=None))
+            y = dict(y, episodes=None, seeds=dict(y["seeds"], first_rows=None))
+        if x != y:
+            problems.append(f"{jid}: differs beyond the test-episode count")
     return problems
 
 

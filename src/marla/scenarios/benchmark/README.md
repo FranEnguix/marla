@@ -73,10 +73,25 @@ it does not say how likely a learning agent is to find it.
 | hard | 200 000 000 + k·10 M | 2 020 000 000 | 3 020 000 000 |
 | very_hard | 250 000 000 + k·10 M | 2 030 000 000 | 3 030 000 000 |
 
-Each seed list holds the consecutive accepted seeds from its base (train: 200 per stream, 1 000 in total;
-validation 100; test 200). The validation and test lists are frozen. MARLA's periodic evaluation seeds
-(`1e9 + i`) are disjoint from every range. **MARLA training and evaluation do not read seed lists yet**: until
-they do, a run started from these YAML files samples the unfiltered family distribution.
+Each seed list holds the consecutive accepted seeds from its base (validation 100; test 200; train: 200 per
+stream initially). The validation and test lists are frozen. MARLA's periodic evaluation seeds (`1e9 + i`) are
+disjoint from every range.
+
+On 2026-12-24 training streams 0-2 (the three P1+ replicates) were extended with `--extend-train` to the
+conservative P1+ requirement (65,536 pretraining + 4,096 continuation steps at 0.5 x the witness length,
+rounded up to the next 1,000); streams 3-4 keep 200:
+
+| family | streams 0-2 (each) | streams 3-4 (each) | train rows |
+|---|---:|---:|---:|
+| easy | 19 000 | 200 | 57 400 |
+| medium | 9 000 | 200 | 27 400 |
+| hard | 7 000 | 200 | 21 400 |
+| very_hard | 6 000 | 200 | 18 400 |
+
+Training reads these lists through `environment.seed_collection` (one stream per replicate,
+`on_exhaustion: error`: a run that would need more seeds stops with an error, never recycles or falls back
+to generated seeds). `marla.campaign.planner.validate_seed_capacity` checks the frozen campaigns against them
+before launch.
 
 ```bash
 marla scenario certify src/marla/scenarios/benchmark/benchmark.yaml very_hard --seeds 3030000000-3030000009 --witness
@@ -86,4 +101,7 @@ marla scenario plot src/marla/scenarios/benchmark/very_hard.v2.yaml --seed 26000
 ```
 
 `--extend-train K` appends certified realizations to stream K after its last seed, excluding every canonical
-fingerprint already in the family's lists; validation and test lists are never touched.
+fingerprint already in the family's lists; validation and test lists are never touched. The new rows go to the
+end of stream K's block (streams stay contiguous, no existing position inside any stream moves), and the
+extended list replaces the old one only after it loads and validates together with the validation and test
+lists.
