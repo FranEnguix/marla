@@ -32,10 +32,11 @@ Seed allocation (all from the frozen benchmark lists, never generated):
   identical for every condition of every replicate (paired);
 * condition B calibration: one ``calibrate_condition_b_<d>`` job per
   difficulty, after every replicate's *baseline* validation run of that
-  difficulty and before any condition B job: it measures ``C_hat_d`` on
-  those independent baseline validation trajectories and writes the record
-  of :mod:`marla.campaign.calibration` (``p_B,d = min(1, B / C_hat_d)``);
-  it never reads condition D, test data or outcomes;
+  difficulty and before any condition B job: an offline (no LLM) job that
+  computes ``C_hat_d`` from those independent baseline validation
+  trajectories and the frozen request-size latency model and writes the
+  record of :mod:`marla.campaign.calibration` (``p_B,d = min(1, B / C_hat_d)``,
+  ``B`` = 90 GPU-s); it never reads condition D, test data or outcomes;
 * policy initialisation seed ``pretrain_seed(d, r)``; both continuations of
   a replicate share ``continuation_seed(d, r)``; evaluation sampling seed
   ``sampling_seed(d, r)`` is shared by all conditions of the replicate
@@ -53,7 +54,11 @@ from marla.campaign.protocol import (
     CONDITIONS,
     DIFFICULTIES,
     IJCAI_RESEARCH_CONFIG_VERSION,
+    RESOURCE_ALLOWANCE_GPU_SECONDS_PER_EPISODE as ALLOWANCE_GPU_SECONDS,
 )
+
+# Frozen request-size latency model of the condition B calibration (relative to the launch directory).
+LATENCY_MODEL_PATH = "calibration/latency_model.json"
 
 PLANNER_VERSION = "ijcai-campaign-planner-v3"
 EXECUTION_ENV_VAR = "MARLA_CAMPAIGN_EXECUTE"
@@ -169,8 +174,11 @@ SECONDARY_EXPERIMENTS = {
     "random_reference": ("EXP2-adaptive", "assisted",
                          {"query_mode": "predefined", "strategy": "random", "probability": "condition_b_calibration"},
                          ["condition_b_calibration_records"], ["RQ2"]),
-    "early_reference": ("EXP2-adaptive", "assisted", {"query_mode": "predefined", "strategy": "early"},
-                        ["early_reference_first_decisions"], ["RQ2"]),
+    # Temporal-allocation reference on the assisted checkpoint (learned trust):
+    # consult on every eligible decision until the allowance is exhausted.
+    "early_reference": ("EXP2-adaptive", "assisted",
+                        {"query_mode": "predefined", "strategy": "early", "until": "budget_exhausted"},
+                        [], ["RQ2"]),
     "entropy_reference": ("EXP2-adaptive", "assisted", {"query_mode": "predefined", "strategy": "entropy"},
                           ["entropy_reference_rule"], ["RQ2"]),
     "fixed_trust_0.5": ("EXP2-trust", "assisted", {"query_mode": "learned", "fixed_trust": 0.5}, [], ["RQ2"]),
@@ -231,17 +239,22 @@ def calibration_job_id(difficulty: str) -> str:
 
 
 def _condition_b_calibration_job(spec: CampaignSpec, d: str, jobs: list[Job]) -> Job:
+    """Offline (CPU, no LLM): C_hat_d from the baseline validation decisions.csv
+    files (``routing_candidate_action_count`` of every eligible decision) and the
+    frozen request-size latency model (``calibration/latency_model.json``)."""
     sources = [j for j in jobs if j.kind == "evaluation" and j.difficulty == d and j.condition == "baseline"
                and j.split == "validation" and j.mode == "stochastic" and j.experiment == "validation"]
     return Job(calibration_job_id(d), "calibration", d, -1, depends_on=[j.job_id for j in sources],
-               experiment="condition-b-calibration", split="validation", llm=True,
+               experiment="condition-b-calibration", split="validation", llm=False,
                inputs={"trajectories": [j.outputs[1] for j in sources],
                        "checkpoints": [j.inputs["checkpoint"] for j in sources],
                        "seed_collection": f"marla-benchmark://{d}_validation.csv",
-                       "formula": "p_B,d = min(1, B / C_hat_d)",
-                       "method": "pending (condition_b_calibration_method)"},
+                       "formula": "p_B,d = min(1, B / C_hat_d), C_hat_d = (1/E_d) sum_e sum_t L_hat(K_e,t)",
+                       "method": "request_size_latency_model",
+                       "latency_model": LATENCY_MODEL_PATH,
+                       "allowance_gpu_seconds": ALLOWANCE_GPU_SECONDS},
                outputs=[f"calibration/{d}/condition_b_calibration.json"], research_questions=["RQ1", "RQ2", "RQ3"],
-               pending_parameters=["condition_b_calibration_method", "resource_allowance_gpu_seconds_per_episode"])
+               pending_parameters=[])
 
 
 def _wire_condition_b_calibration(jobs: list[Job]) -> None:

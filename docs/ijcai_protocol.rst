@@ -106,6 +106,13 @@ the frozen design decisions. The following configuration fields matter here:
 Consultation budget
 -------------------
 
+The allowance is frozen at **90 GPU-seconds per episode**
+(``RESOURCE_ALLOWANCE_GPU_SECONDS_PER_EPISODE``, decided 2026-12-24). It applies
+to every consultation-enabled evaluation (B, D and every P1+ control) at every
+difficulty. D is never paced: its learned gate decides, and the allowance only
+refuses requests once it is exhausted. The allowance never applies to assisted
+training.
+
 ``consultation_allowance_gpu_seconds`` is a **soft ceiling**. A request is
 admitted while the remaining budget is positive. An admitted request always
 completes, including its correction rounds, and is charged in full, so the
@@ -136,6 +143,49 @@ Job configs carry a ``PENDING`` placeholder until a validated record exists.
 ``PendingDecisionError`` when the record is missing, so condition B cannot run
 uncalibrated. The unrestricted regime keeps the calibrated probability and
 removes only the expenditure ceiling.
+
+The campaign's method is ``request_size_latency_model`` (decided 2026-12-24).
+It is an offline job with no LLM call:
+
+.. math::
+
+   \hat C_d = \frac{1}{E_d}\sum_e \sum_t \hat L(K_{e,t}), \qquad
+   \hat L(K) = m\,(aK + b)
+
+* :math:`K_{e,t}` is the number of candidates the deterministic subnet
+  routing would send at eligible decision :math:`t` of validation episode
+  :math:`e` (``routing_candidate_action_count`` in ``decisions.csv``, recorded
+  on every CONTINUE decision whether or not it was queried).
+* :math:`a` and :math:`b` are a least-squares fit to measured 12,288-token
+  fast-path latencies of the pinned Plan Maker.
+* :math:`m` is the measured end-to-end multiplier (messaging, validation and
+  accounting on top of inference).
+
+The :class:`~marla.campaign.calibration.LatencyModel` records the provenance of
+both measurements (artifact path, SHA-256, time, number of requests), the
+measured candidate range and its extrapolation policy. Interpolation inside the
+range is linear. Outside it, ``error`` refuses the decision and ``linear``
+extends the same line and counts every extrapolated decision in the record.
+The calibration is deterministic. B's Bernoulli draws at evaluation come from
+their own consultation stream.
+
+P1+ controls
+------------
+
+The three P1+ controls run on Medium and Hard. They use D's assisted checkpoint
+and the same allowance, candidates, evaluation seeds and consultation stream as
+D. None of them trains anything. Each changes one factor:
+
+* ``random_reference``: consults with B's calibrated :math:`p_{B,d}`; trust is
+  learned.
+* ``early_reference``: consults on every eligible decision until the allowance
+  is exhausted (``StrategySpec(kind="early", until_budget_exhausted=True)``).
+  It has no probability, threshold or cutoff of its own; trust is learned.
+* ``fixed_trust_0.5``: the gate is learned; trust is fixed at 0.5.
+
+:func:`marla.campaign.job_configs.overrides_from_spec` turns an executable spec
+into :class:`~marla.evaluation.overrides.EvaluationOverrides`. It refuses
+pending fields and unknown keys.
 
 Frozen seed collections
 -----------------------
@@ -222,7 +272,7 @@ Experimental packages (``package_spec``):
 
 * ``P1``: the four conditions, the four difficulties and the five comparisons;
 * ``P1+``: P1, plus random and early consultation on the assisted checkpoint
-  (at B's calibrated budget) and fixed trust 0.5 in D. These controls run on
+  (see "P1+ controls") and fixed trust 0.5 in D. These controls run on
   Medium and Hard only, reuse the trained checkpoints and need no extra
   training. RQ3 is evaluated at the selected allowance only;
 * ``P2``: P1+, plus two additional allowance levels for B and D;

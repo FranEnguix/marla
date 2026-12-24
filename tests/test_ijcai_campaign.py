@@ -91,7 +91,8 @@ def test_planning_tools_do_not_import_execution_machinery():
 def test_pending_decisions_are_refused():
     reg = DecisionRegistry()
     with pytest.raises(PendingDecisionError):
-        reg.resolve("resource_allowance_gpu_seconds_per_episode")
+        reg.resolve("condition_b_calibration_records")
+    assert reg.resolve("resource_allowance_gpu_seconds_per_episode") == 90.0  # frozen 2026-12-24
     assert "condition_b_calibration_records" in reg.pending()
     assert "condition_b_random_probability" not in reg.values  # B is never set from D's (or Stage 7's) rate
 
@@ -244,5 +245,7 @@ def test_job_configs_materialize_without_launching(tmp_path):
     assert len({s["sampling_seed"] for s in (a, b, c, d)}) == 1
     assert b["overrides"]["fixed_trust"] == 0.5 and b["overrides"]["gate_available"] is False
     assert b["overrides"]["query_strategy"]["probability"].startswith("PENDING(condition_b_calibration")
-    assert c["overrides"] == {"query_mode": "never"} and a["overrides"] == {} and d["overrides"] == {}
+    assert c["overrides"] == {"query_mode": "never"} and a["overrides"] == {}
+    assert d["overrides"] == {"consultation_allowance_gpu_seconds": 90.0, "consultation_sampling_seed": d["sampling_seed"]}
+    assert b["overrides"]["consultation_allowance_gpu_seconds"] == 90.0
     assert all(s["status"] == "planned" for s in specs.values())

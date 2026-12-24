@@ -27,12 +27,18 @@ directory. Nothing here starts a run.
 from __future__ import annotations
 
 import copy
+import math
 from pathlib import Path, PurePosixPath
 
 import yaml
 
 from marla.campaign.planner import Job
-from marla.campaign.protocol import CONDITION_B_TRUST, CONDITIONS, CONTINUATION_PPO_SCHEDULE
+from marla.campaign.protocol import (
+    CONDITION_B_TRUST,
+    CONDITIONS,
+    CONTINUATION_PPO_SCHEDULE,
+    RESOURCE_ALLOWANCE_GPU_SECONDS_PER_EPISODE,
+)
 
 # v3 (2026-12-24): continuation PPO schedule B1/F1, PPO schedule labels.
 JOB_CONFIG_VERSION = "ijcai-job-config-v3"
@@ -196,18 +202,30 @@ def evaluation_spec(job: Job, campaign: str, by_id: dict[str, Job], output_direc
         elif job.condition == "inference_assistance":
             overrides = {"query_mode": "predefined", "query_strategy": _b_strategy_placeholder(job.difficulty),
                          "gate_available": False, "fixed_trust": CONDITION_B_TRUST,
-                         "consultation_allowance_gpu_seconds": "PENDING(B = calibration record allowance)",
+                         "consultation_allowance_gpu_seconds": RESOURCE_ALLOWANCE_GPU_SECONDS_PER_EPISODE,
+                         "consultation_sampling_seed": job.seeds["sampling_seed"]}
+        elif job.condition == "assisted_full":
+            # D: learned gate and trust, the same allowance as B, never paced.
+            overrides = {"consultation_allowance_gpu_seconds": RESOURCE_ALLOWANCE_GPU_SECONDS_PER_EPISODE,
                          "consultation_sampling_seed": job.seeds["sampling_seed"]}
     else:
         if c.get("query_mode") == "never":
             overrides = {"query_mode": "never"}
         elif c.get("query_mode") == "predefined":
-            strategy = (_b_strategy_placeholder(job.difficulty) if c.get("probability") == "condition_b_calibration"
-                        else {"kind": c["strategy"], "parameters": "PENDING"})
-            overrides = {"query_mode": "predefined", "query_strategy": strategy,
-                         "consultation_sampling_seed": job.seeds["sampling_seed"]}
+            if c.get("probability") == "condition_b_calibration":
+                strategy = _b_strategy_placeholder(job.difficulty)
+            elif c.get("strategy") == "early" and c.get("until") == "budget_exhausted":
+                strategy = {"kind": "early", "until_budget_exhausted": True}
+            else:
+                strategy = {"kind": c["strategy"], "parameters": "PENDING"}
+            overrides = {"query_mode": "predefined", "query_strategy": strategy}
             if c.get("gate_available") is False:
                 overrides["gate_available"] = False
+        if c.get("query_mode") != "never":
+            # Every consultation-enabled control: the same allowance and the
+            # same consultation stream as the principal conditions.
+            overrides["consultation_allowance_gpu_seconds"] = RESOURCE_ALLOWANCE_GPU_SECONDS_PER_EPISODE
+            overrides["consultation_sampling_seed"] = job.seeds["sampling_seed"]
         if "fixed_trust" in c:
             overrides["fixed_trust"] = c["fixed_trust"]
         if c.get("advice_application") == "ignore":
@@ -262,7 +280,7 @@ def resolve_condition_b(spec: dict, records: dict) -> dict:
     missing or invalid -- a spec whose probability is still pending can never
     reach a launcher."""
     from marla.campaign.calibration import condition_b_strategy, require_calibration
-    from marla.campaign.protocol import PLAN_MAKER_MODEL
+    from marla.campaign.protocol import PLAN_MAKER_MODEL, PendingDecisionError
 
     out = copy.deepcopy(spec)
     strategy = out.get("overrides", {}).get("query_strategy") or {}
@@ -273,8 +291,11 @@ def resolve_condition_b(spec: dict, records: dict) -> dict:
     out["overrides"]["query_strategy"] = {"kind": "random", "probability": resolved.probability,
                                           "probability_source": resolved.probability_source}
     allowance = out["overrides"].get("consultation_allowance_gpu_seconds")
-    if isinstance(allowance, str) and allowance.startswith("PENDING(B"):
-        out["overrides"]["consultation_allowance_gpu_seconds"] = record.allowance_gpu_seconds
+    if allowance is not None and not math.isclose(float(allowance), record.allowance_gpu_seconds):
+        raise PendingDecisionError(
+            f"{out['job_id']}: allowance {allowance} differs from the {record.allowance_gpu_seconds} GPU-s the "
+            f"condition B probability of {out['difficulty']!r} was calibrated for"
+        )
     out["pending_parameters"] = [p for p in out.get("pending_parameters", []) if p != "condition_b_calibration_records"]
     return out
 
@@ -284,3 +305,34 @@ def spec_is_executable(spec: dict) -> bool:
     import json as _json
 
     return "PENDING" not in _json.dumps(spec) and not spec.get("pending_parameters") and not spec.get("blockers")
+
+
+_STRATEGY_FIELDS = ("kind", "probability", "probability_source", "first_decisions", "rule", "threshold",
+                    "until_budget_exhausted")
+_OVERRIDE_FIELDS = ("query_mode", "gate_available", "fixed_trust", "advice_application",
+                    "consultation_allowance_gpu_seconds", "consultation_sampling_seed")
+
+
+def overrides_from_spec(spec: dict):
+    """The :class:`~marla.evaluation.overrides.EvaluationOverrides` of an
+    executable evaluation spec (``None`` for the baseline). Refuses a spec with
+    any pending field, and any field it does not know (so nothing in a spec is
+    silently dropped)."""
+    from marla.evaluation.consultation_strategy import StrategySpec
+    from marla.evaluation.overrides import EvaluationOverrides
+
+    if not spec_is_executable(spec):
+        raise ValueError(f"{spec.get('job_id')}: evaluation spec still has pending parameters or blockers")
+    raw = dict(spec.get("overrides") or {})
+    if not raw:
+        return None
+    strategy = raw.pop("query_strategy", None)
+    unknown = set(raw) - set(_OVERRIDE_FIELDS)
+    if unknown:
+        raise ValueError(f"{spec.get('job_id')}: unknown override fields {sorted(unknown)}")
+    if strategy is not None:
+        extra = set(strategy) - set(_STRATEGY_FIELDS)
+        if extra:
+            raise ValueError(f"{spec.get('job_id')}: unknown strategy fields {sorted(extra)}")
+        strategy = StrategySpec(**strategy)
+    return EvaluationOverrides(query_strategy=strategy, **raw)

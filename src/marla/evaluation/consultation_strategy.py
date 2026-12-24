@@ -14,7 +14,11 @@ for unresolved scientific parameters):
                 from a reference rate measured on *validation* data and records
                 where it came from (``probability_source``).
 ``early``       consult on the first ``first_decisions`` CONTINUE decisions of
-                each episode (temporal-allocation reference).
+                each episode, or -- ``until_budget_exhausted`` (the frozen
+                IJCAI P1+ control) -- on every eligible CONTINUE decision
+                until the episode's consultation allowance is exhausted, with
+                no probability, threshold or cutoff of its own (the budget,
+                which is required, is the only stopping rule).
 ``entropy``     uncertainty reference on the pre-advice conditional
                 ordinary-action entropy ``H0`` (the Query Gate's own input) with
                 ``Hn = H0 / ln N`` (``N`` ordinary actions; ``Hn = 0`` when
@@ -79,14 +83,20 @@ class StrategySpec:
     first_decisions: int | None = None
     rule: Literal["direct", "threshold"] | None = None
     threshold: float | None = None
+    until_budget_exhausted: bool = False
 
     def __post_init__(self) -> None:
+        if self.until_budget_exhausted and self.kind != "early":
+            raise ValueError("until_budget_exhausted applies to the early strategy only")
         if self.kind == "random":
             if self.probability is None or not 0.0 <= self.probability <= 1.0:
                 raise ValueError("random strategy needs probability in [0, 1] (no default)")
         elif self.kind == "early":
-            if self.first_decisions is None or self.first_decisions < 0:
-                raise ValueError("early strategy needs first_decisions >= 0 (no default)")
+            if self.until_budget_exhausted:
+                if self.first_decisions is not None:
+                    raise ValueError("early strategy: first_decisions and until_budget_exhausted are exclusive")
+            elif self.first_decisions is None or self.first_decisions < 0:
+                raise ValueError("early strategy needs first_decisions >= 0 or until_budget_exhausted (no default)")
         elif self.kind == "entropy":
             if self.rule not in ("direct", "threshold"):
                 raise ValueError("entropy strategy needs rule: direct | threshold")
@@ -96,7 +106,7 @@ class StrategySpec:
             raise ValueError(f"unknown consultation strategy {self.kind!r}")
 
     def describe(self) -> dict:
-        return {k: v for k, v in self.__dict__.items() if v is not None}
+        return {k: v for k, v in self.__dict__.items() if v is not None and v is not False}
 
 
 @dataclass
@@ -124,6 +134,8 @@ class ConsultationStrategy:
         if spec.kind == "random":
             return float(spec.probability)
         if spec.kind == "early":
+            if spec.until_budget_exhausted:
+                return 1.0  # the consultation budget refuses requests once exhausted
             return 1.0 if self._continue_decisions < spec.first_decisions else 0.0
         hn = 0.0 if ordinary_action_count <= 1 else base_entropy / math.log(ordinary_action_count)
         hn = min(max(hn, 0.0), 1.0)

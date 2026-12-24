@@ -109,6 +109,9 @@ class EvaluationOverrides:
                 raise ValueError("fixed_trust must be in [0, 1]")
         if self.consultation_allowance_gpu_seconds is not None and self.consultation_allowance_gpu_seconds < 0:
             raise ValueError("consultation_allowance_gpu_seconds must be >= 0")
+        if (self.query_strategy is not None and self.query_strategy.until_budget_exhausted
+                and self.consultation_allowance_gpu_seconds is None):
+            raise ValueError("an early strategy that runs until budget exhaustion needs a consultation allowance")
         if self.advice_transformation != "identity":
             raise NotImplementedError(
                 f"advice_transformation={self.advice_transformation!r} is not implemented in this "

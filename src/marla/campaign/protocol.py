@@ -76,6 +76,14 @@ CONTINUATION_PPO_SCHEDULE = {
     "sample_reuse": 4,
 }
 
+# Consultation allowance per episode, GPU-seconds (2026-12-24 decision): the same
+# B in every consultation-enabled evaluation condition and control and at every
+# difficulty; a soft ceiling (a consultation that started while budget
+# remained completes, none starts after exhaustion, overruns are recorded);
+# cache replays are charged their logical uncached cost. No pacing for D; the
+# allowance never applies to assisted training.
+RESOURCE_ALLOWANCE_GPU_SECONDS_PER_EPISODE = 90.0
+
 RESEARCH_QUESTIONS = {
     "RQ1": "How does LLM assistance during training and inference affect the performance and autonomy of "
            "reinforcement learning agents in partially observable environments?",
@@ -143,6 +151,8 @@ DESIGN_DECISIONS = {
     "plan_maker_model": f"{PLAN_MAKER_MODEL}@{PLAN_MAKER_REVISION}",
     "plan_maker_static_kv_cache_tokens": PLAN_MAKER_STATIC_KV_CACHE_LEN,
     "condition_B_probability": "p_B,d = min(1, B / C_hat_d), C_hat_d on independent baseline validation trajectories",
+    "condition_B_calibration_method": "request_size_latency_model: C_hat_d = (1/E_d) sum_e sum_t L_hat(K_e,t)",
+    "consultation_allowance_gpu_seconds_per_episode": RESOURCE_ALLOWANCE_GPU_SECONDS_PER_EPISODE,
     "finish_reward": "+5 / -2 - 3 M/N",
     "consultation_cost": 0.10,
     "continuation_ppo_schedule": "B1/F1: 4 updates x 4 epochs x 4 minibatches = 64 optimizer steps, constant LR 3e-4",
@@ -225,11 +235,13 @@ class DecisionRegistry:
         # pending until independent baseline validation measurements exist.
         # Never D's consultation rate, never the Stage-7 rate.
         "condition_b_calibration_records": PENDING,
-        "condition_b_calibration_method": PENDING,          # always_consult_replay | length_times_latency
-        "early_reference_first_decisions": PENDING,
+        "condition_b_calibration_method": "request_size_latency_model",  # decided 2026-12-24
+        # Decided 2026-12-24: no cutoff -- the early control consults on every
+        # eligible decision until the allowance is exhausted.
+        "early_reference_first_decisions": "none (until budget exhausted)",
         "entropy_reference_rule": PENDING,                  # direct | threshold
         "entropy_reference_threshold": PENDING,
-        "resource_allowance_gpu_seconds_per_episode": PENDING,  # 90 = illustrative planning value only
+        "resource_allowance_gpu_seconds_per_episode": RESOURCE_ALLOWANCE_GPU_SECONDS_PER_EPISODE,  # decided 2026-12-24
         "resource_sensitivity_levels_gpu_seconds": PENDING,
         "safety_ceiling_hours_per_evaluation_job": PENDING,
         "pretraining_steps": PENDING,
@@ -256,21 +268,26 @@ class DecisionRegistry:
         return sorted(k for k, v in self.values.items() if v == PENDING)
 
 
-ILLUSTRATIVE_ALLOWANCE_GPU_SECONDS = 90.0  # planning illustration only, never a frozen parameter
+# Kept for the historical planning tools; equal to the frozen allowance since 2026-12-24.
+ILLUSTRATIVE_ALLOWANCE_GPU_SECONDS = RESOURCE_ALLOWANCE_GPU_SECONDS_PER_EPISODE
 
 
 def evaluation_overrides(condition: str, *, b_calibration=None, regime: str = "constrained",
-                         allowance_gpu_seconds: float | None = None,
+                         allowance_gpu_seconds: float | None = RESOURCE_ALLOWANCE_GPU_SECONDS_PER_EPISODE,
                          consultation_sampling_seed: int | None = None) -> EvaluationOverrides | None:
     """The :class:`EvaluationOverrides` of a principal condition.
 
     ``b_calibration``: condition B's validated
     :class:`marla.campaign.calibration.CalibrationRecord` for the difficulty
     (required for B; there is no default probability -- a missing record raises
-    :class:`PendingDecisionError`). B's allowance is the record's ``B``;
-    ``regime="unrestricted"`` keeps its probability and removes the ceiling.
-    ``allowance_gpu_seconds`` applies to D (identical to B's in the
-    constrained regime)."""
+    :class:`PendingDecisionError`). In the constrained regime B and D both get
+    the frozen allowance (``allowance_gpu_seconds``, default 90 GPU-s per
+    episode; B's record must have been calibrated for the same value);
+    ``regime="unrestricted"`` removes the ceiling (B keeps its calibrated
+    probability). D is never paced: its learned gate decides, the allowance
+    only refuses requests once exhausted."""
+    if regime not in ("constrained", "unrestricted"):
+        raise ValueError(f"unknown regime {regime!r}")
     if condition == "baseline":
         return None
     if condition == "assisted_autonomous":
@@ -280,14 +297,16 @@ def evaluation_overrides(condition: str, *, b_calibration=None, regime: str = "c
 
         if b_calibration is None:
             raise PendingDecisionError("condition B needs its calibration record (p_B,d = min(1, B / C_hat_d))")
-        if allowance_gpu_seconds is not None and not math.isclose(allowance_gpu_seconds,
-                                                                  b_calibration.allowance_gpu_seconds):
+        if regime == "constrained" and (allowance_gpu_seconds is None or not math.isclose(
+                allowance_gpu_seconds, b_calibration.allowance_gpu_seconds)):
             raise ValueError("condition B's allowance must be the one its probability was calibrated for")
         return condition_b_overrides(b_calibration, regime=regime,
                                      consultation_sampling_seed=consultation_sampling_seed)
     if condition == "assisted_full":
+        if regime == "unrestricted":
+            return EvaluationOverrides()
         if allowance_gpu_seconds is None:
-            return None
+            raise ValueError("condition D in the constrained regime needs the consultation allowance")
         return EvaluationOverrides(consultation_allowance_gpu_seconds=allowance_gpu_seconds)
     raise ValueError(f"unknown condition {condition!r}")
 
@@ -298,8 +317,10 @@ CONTROLS = {
     "learned_consultation": {"query_mode": "learned", "experiment": "EXP2-adaptive", "rq": ("RQ2",)},
     "random_reference": {"query_mode": "predefined", "strategy": "random", "experiment": "EXP2-adaptive",
                          "rq": ("RQ2",)},
-    "early_reference": {"query_mode": "predefined", "strategy": "early", "experiment": "EXP2-adaptive",
-                        "rq": ("RQ2",)},
+    # Consult on every eligible decision until the allowance is exhausted (no
+    # probability, threshold or cutoff of its own).
+    "early_reference": {"query_mode": "predefined", "strategy": "early", "until": "budget_exhausted",
+                        "experiment": "EXP2-adaptive", "rq": ("RQ2",)},
     "entropy_reference": {"query_mode": "predefined", "strategy": "entropy", "experiment": "EXP2-adaptive",
                           "rq": ("RQ2",)},
     "fixed_trust_0.5": {"query_mode": "learned", "fixed_trust": 0.5, "experiment": "EXP2-trust", "rq": ("RQ2",)},
