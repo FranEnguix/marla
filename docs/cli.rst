@@ -272,7 +272,10 @@ canonical fingerprints (``--recertify`` also re-runs every certificate).
 ``--extend-train K --count N`` appends N certified realizations to
 training stream K after its last seed, skipping any canonical
 fingerprint already listed in any split; validation and test lists are
-never modified. Witnesses and certificates use hidden ground truth and
+never modified. The rows are inserted at the end of stream K's block, so
+streams stay contiguous and no existing position inside a stream moves;
+the extended list replaces the old one only after it validates together
+with the family's validation and test lists. Witnesses and certificates use hidden ground truth and
 are for offline use only.
 
 ``marla profile``

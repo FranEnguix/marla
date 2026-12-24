@@ -252,3 +252,47 @@ def test_scenario_plots_render_definition_and_realization(tmp_path):
 def test_family_rules_dataclass_is_hashable_and_typed():
     rules = FamilyRules("x", BENCH / "easy.v2.yaml", 40, (1, 2), ("internal",))
     assert hash(rules) and rules.target_count == (1, 2)
+
+
+# --- training-stream extension (2026-12-24 fix: rows go to the end of their stream's block) --------
+
+def _row(i, stream, seed):
+    return {"index": i, "split": "train", "stream": stream, "requested_seed": seed, "realization_seed": seed,
+            "regeneration_attempt": 0, "exact_fingerprint": f"e{seed}", "canonical_fingerprint": f"c{seed}",
+            "subnets": 2, "hosts": 4, "targets": 1, "witness_informed_length": 5}
+
+
+def test_merge_train_rows_keeps_streams_contiguous_and_positions_within_streams():
+    from marla.scenario.benchmark import merge_train_rows
+
+    rows = [_row(0, 0, 10), _row(1, 0, 11), _row(2, 1, 20), _row(3, 1, 21), _row(4, 2, 30)]
+    merged = merge_train_rows(rows, [{**_row(-1, 1, 25)}, {**_row(-1, 1, 26)}], 1)
+    assert [r["index"] for r in merged] == list(range(7))
+    assert [int(r["stream"]) for r in merged] == [0, 0, 1, 1, 1, 1, 2]
+    for s in (0, 1, 2):
+        before = [r["requested_seed"] for r in rows if r["stream"] == s]
+        after = [r["requested_seed"] for r in merged if int(r["stream"]) == s]
+        assert after[: len(before)] == before  # no consumed position moves
+    assert [r["requested_seed"] for r in merged if int(r["stream"]) == 1][2:] == [25, 26]
+
+
+def test_merge_train_rows_refuses_foreign_or_non_increasing_rows():
+    from marla.scenario.benchmark import merge_train_rows
+
+    rows = [_row(0, 0, 10), _row(1, 1, 20)]
+    with pytest.raises(ValueError):
+        merge_train_rows(rows, [_row(-1, 0, 30)], 1)
+    with pytest.raises(ValueError):
+        merge_train_rows(rows, [_row(-1, 1, 20)], 1)
+
+
+def test_extended_training_lists_load_and_validate_with_validation_and_test():
+    from marla.scenarios import benchmark_resource_path
+    from marla.scenarios.seed_collection import load_seed_collection, validate_collections
+
+    for family in ("easy", "medium", "hard", "very_hard"):
+        colls = [load_seed_collection(benchmark_resource_path(f"{family}_{s}.csv"), expected_split=s)
+                 for s in ("train", "validation", "test")]
+        assert validate_collections(colls) == []
+        streams = [e.stream for e in colls[0].entries]
+        assert streams == sorted(streams)

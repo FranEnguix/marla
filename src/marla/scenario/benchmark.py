@@ -613,6 +613,59 @@ def write_seed_list(path: str | Path, certificates: list[RealizationCertificate]
             })
 
 
+def certificate_rows(certificates: list[RealizationCertificate], split: str, stream: int,
+                     full_fingerprints: bool = False) -> list[dict]:
+    """Seed-list rows (without a meaningful ``index``) of ``certificates`` on one stream."""
+    cut = None if full_fingerprints else FINGERPRINT_PREFIX
+    out = []
+    for c in certificates:
+        row = c.row()
+        out.append({
+            "index": -1, "split": split, "stream": stream,
+            **{k: row[k] for k in SEED_LIST_FIELDS if k not in ("index", "split", "stream")},
+            "exact_fingerprint": row["exact_fingerprint"][:cut], "canonical_fingerprint": row["canonical_fingerprint"][:cut],
+        })
+    return out
+
+
+def merge_train_rows(rows: list[dict], new_rows: list[dict], stream: int) -> list[dict]:
+    """The training list with ``new_rows`` appended at the END of ``stream``'s block.
+
+    Streams stay contiguous and ascending (what
+    :func:`marla.scenarios.seed_collection.validate_collections` requires) and
+    the ``index`` column is renumbered ``0..n-1``. Every existing row keeps its
+    position *inside its stream* -- the only position a run uses, since
+    training configs restrict the collection to one stream -- so no seed a run
+    has consumed, and no continuation offset, moves. Appending to the end of the
+    file instead (the pre-2026-12-24 behaviour) produced a list the loader
+    rejects (stream order not ascending)."""
+    if any(int(r["stream"]) != stream for r in new_rows):
+        raise ValueError("every new row must belong to the extended stream")
+    old_stream = [r for r in rows if int(r["stream"]) == stream]
+    if old_stream and new_rows and int(new_rows[0]["requested_seed"]) <= max(int(r["requested_seed"]) for r in old_stream):
+        raise ValueError("new requested seeds must continue the stream after its last listed seed")
+    streams = sorted({int(r["stream"]) for r in rows} | {stream})
+    merged = []
+    for s in streams:
+        merged.extend(r for r in rows if int(r["stream"]) == s)
+        if s == stream:
+            merged.extend(new_rows)
+    out = []
+    for i, r in enumerate(merged):
+        r = dict(r)
+        r["index"] = i
+        out.append(r)
+    return out
+
+
+def write_seed_rows(path: str | Path, rows: list[dict]) -> None:
+    """Write already-formed seed-list rows (header + rows, :data:`SEED_LIST_FIELDS` order)."""
+    with Path(path).open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=SEED_LIST_FIELDS)
+        writer.writeheader()
+        writer.writerows({k: r[k] for k in SEED_LIST_FIELDS} for r in rows)
+
+
 def read_seed_list(path: str | Path) -> list[dict]:
     with Path(path).open(newline="", encoding="utf-8") as fh:
         return list(csv.DictReader(fh))

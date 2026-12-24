@@ -347,11 +347,16 @@ def test_seed_requirement_arithmetic():
     assert c.episode_length == 5.0 and c.per_stream_required == 800 + 4 + 200 + 4
 
 
+EXTENDED_TRAIN_STREAM_ROWS = {"easy": 19000, "medium": 9000, "hard": 7000, "very_hard": 6000}
+
+
 def test_frozen_seed_lists_have_no_collisions_or_overlap():
     for family in ("easy", "medium", "hard", "very_hard"):
         inv = inventory(SEEDS, family, 40)
         assert inv.requested_seed_overlap == 0
-        assert set(inv.streams) == {0, 1, 2, 3, 4} and set(inv.streams.values()) == {200}
+        # streams 0-2 (the P1+ replicates) extended on 2026-12-24; streams 3-4 keep the initial 200
+        assert set(inv.streams) == {0, 1, 2, 3, 4}
+        assert [inv.streams[s] for s in range(5)] == [EXTENDED_TRAIN_STREAM_ROWS[family]] * 3 + [200, 200]
         for pair, counts in cross_split_overlap(SEEDS, family).items():
             assert counts == {"requested_seeds": 0, "exact_fingerprints": 0}, (family, pair)
 

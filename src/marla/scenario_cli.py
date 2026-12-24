@@ -557,7 +557,14 @@ def benchmark_seeds(
     Extension continues the stream's candidate seeds after its last listed seed and
     never admits a realization (canonical fingerprint) already in any list of the
     family; validation and test lists are never modified."""
-    from marla.scenario.benchmark import build_pool, read_seed_list, verify_seed_list, write_seed_list
+    from marla.scenario.benchmark import (
+        build_pool,
+        certificate_rows,
+        merge_train_rows,
+        read_seed_list,
+        verify_seed_list,
+        write_seed_rows,
+    )
 
     try:
         fam = _load_family(registry, family)
@@ -588,7 +595,25 @@ def benchmark_seeds(
         exclude = [r["canonical_fingerprint"] for rows in lists.values() for r in rows]
         admitted, scanned = build_pool(fam, "train", count, stream=extend_train, start_seed=start,
                                        exclude_canonical=exclude, progress=typer.echo)
-        write_seed_list(directory / f"{family}_train.csv", admitted, "train", streams=[extend_train] * len(admitted),
-                        first_index=len(lists["train"]), append=True)
+        # Insert at the end of the stream's block (streams stay contiguous; positions inside
+        # every stream are unchanged), then re-validate the whole family before keeping it.
+        merged = merge_train_rows(lists["train"], certificate_rows(admitted, "train", extend_train), extend_train)
+        target = directory / f"{family}_train.csv"
+        tmp = target.with_suffix(".csv.tmp")
+        write_seed_rows(tmp, merged)
+        from marla.scenarios.seed_collection import load_seed_collection, validate_collections
+
+        try:
+            loaded = [load_seed_collection(tmp, expected_split="train")] + [
+                load_seed_collection(directory / f"{family}_{s}.csv", expected_split=s) for s in ("validation", "test")]
+            problems = validate_collections(loaded)
+        except Exception as exc:  # noqa: BLE001 -- any invalid list must not replace the frozen one
+            problems = [str(exc)]
+        if problems:
+            tmp.unlink(missing_ok=True)
+            typer.secho("extended list is invalid; nothing written: " + "; ".join(problems[:5]), fg=typer.colors.RED,
+                        err=True)
+            raise typer.Exit(code=1)
+        tmp.replace(target)
         typer.echo(f"{family}_train: +{len(admitted)} realizations on stream {extend_train} "
                    f"({len(scanned)} candidates scanned from seed {start})")
